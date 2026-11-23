@@ -1,0 +1,230 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests\Repository;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Exception\DuplicateUserException;
+use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Model\User;
+use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseUserRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PHPUnit\Framework\TestCase;
+
+final class DatabaseUserAndRoleRepositoryTest extends TestCase
+{
+    private InMemoryConnection $connection;
+    private DatabaseUserRepository $users;
+    private DatabaseRoleRepository $roles;
+
+    protected function setUp(): void
+    {
+        $this->connection = new InMemoryConnection();
+        (new UserSchemaInstaller($this->connection))->install();
+        $this->users = new DatabaseUserRepository($this->connection);
+        $this->roles = new DatabaseRoleRepository($this->connection);
+    }
+
+    public function testUserCreationPersistenceAndPasswordVerification(): void
+    {
+        $editorRole = new Role('role-editor', 'editor', 'Editor', ['entity.article.write']);
+        $this->roles->save($editorRole);
+
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC'));
+        $hash = $this->users->hashPassword('correct-horse-battery-staple');
+
+        $info = password_get_info($hash);
+        self::assertSame('argon2id', $info['algoName']);
+        self::assertStringNotContainsString('correct-horse-battery-staple', $hash);
+
+        $user = new User(
+            id: 'usr-1',
+            username: 'alice',
+            email: 'alice@example.com',
+            active: true,
+            roleIds: ['role-editor'],
+            createdAt: $now,
+            updatedAt: $now,
+            passwordHash: $hash,
+        );
+
+        $this->users->save($user);
+
+        $loadedById = $this->users->findById('usr-1');
+        self::assertNotNull($loadedById);
+        self::assertSame('alice', $loadedById->username);
+        self::assertSame('alice@example.com', $loadedById->email);
+        self::assertTrue($loadedById->active);
+        self::assertSame(['role-editor'], $loadedById->roleIds);
+        self::assertSame($hash, $loadedById->passwordHash());
+        self::assertSame($now->getTimestamp(), $loadedById->createdAt->getTimestamp());
+
+        self::assertTrue($this->users->verifyPassword($loadedById, 'correct-horse-battery-staple'));
+        self::assertFalse($this->users->verifyPassword($loadedById, 'wrong-password'));
+        self::assertFalse($this->users->verifyPassword($loadedById, ''));
+
+        $loadedByUsername = $this->users->findByUsername('alice');
+        self::assertNotNull($loadedByUsername);
+        self::assertSame('usr-1', $loadedByUsername->id);
+
+        self::assertNull($this->users->findById('missing'));
+        self::assertNull($this->users->findByUsername('missing'));
+    }
+
+    public function testVerifyPasswordReturnsFalseWhenUserHasNoPasswordHash(): void
+    {
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00');
+        $user = new User('usr-nopw', 'nopass', 'nopass@example.com', true, [], $now, $now);
+        $this->users->save($user);
+
+        $loaded = $this->users->findById('usr-nopw');
+        self::assertNotNull($loaded);
+        self::assertNull($loaded->passwordHash());
+        self::assertFalse($this->users->verifyPassword($loaded, 'anything'));
+    }
+
+    public function testHashPasswordRejectsEmptyPassword(): void
+    {
+        $this->expectException(UserException::class);
+        $this->users->hashPassword('');
+    }
+
+    public function testDuplicateUsernameIsRejectedOnInsertAndUpdate(): void
+    {
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00');
+        $this->users->save(new User('usr-1', 'alice', 'alice@example.com', true, [], $now, $now));
+        $this->users->save(new User('usr-2', 'bob', 'bob@example.com', true, [], $now, $now));
+
+        try {
+            $this->users->save(new User('usr-3', 'alice', 'alice2@example.com', true, [], $now, $now));
+            self::fail('Expected DuplicateUserException on duplicate username insert.');
+        } catch (DuplicateUserException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->expectException(DuplicateUserException::class);
+        $this->users->save(new User('usr-2', 'alice', 'bob@example.com', true, [], $now, $now));
+    }
+
+    public function testUpdateAssignRevokeRoleAndPagination(): void
+    {
+        // Listing on empty table returns []
+        self::assertSame([], $this->users->list());
+        self::assertSame([], $this->roles->list());
+
+        $this->roles->save(new Role('role-a', 'alpha', 'Alpha', ['p1']));
+        $this->roles->save(new Role('role-b', 'beta', 'Beta', ['p2']));
+
+        $t1 = new DateTimeImmutable('2026-11-23T10:00:00+00:00');
+        $t2 = new DateTimeImmutable('2026-11-23T11:00:00+00:00');
+
+        $u1 = new User('usr-1', 'alice', 'alice@example.com', true, ['role-a'], $t1, $t1);
+        $u2 = new User('usr-2', 'bob', 'bob@example.com', false, [], $t2, $t2);
+        $this->users->save($u1);
+        $this->users->save($u2);
+
+        // Idempotent role assignment + revocation
+        $this->users->assignRole('usr-1', 'role-a');
+        $this->users->assignRole('usr-1', 'role-b');
+        $loaded1 = $this->users->findById('usr-1');
+        self::assertNotNull($loaded1);
+        self::assertSame(['role-a', 'role-b'], $loaded1->roleIds);
+
+        $this->users->revokeRole('usr-1', 'role-a');
+        $loaded1AfterRevoke = $this->users->findById('usr-1');
+        self::assertNotNull($loaded1AfterRevoke);
+        self::assertSame(['role-b'], $loaded1AfterRevoke->roleIds);
+
+        // Update existing user fields
+        $updatedU1 = new User('usr-1', 'alice', 'alice-new@example.com', false, ['role-b'], $t1, $t2);
+        $this->users->save($updatedU1);
+        $reloaded1 = $this->users->findById('usr-1');
+        self::assertNotNull($reloaded1);
+        self::assertSame('alice-new@example.com', $reloaded1->email);
+        self::assertFalse($reloaded1->active);
+
+        // Listing & pagination
+        $all = $this->users->list();
+        self::assertCount(2, $all);
+        self::assertSame('usr-1', $all[0]->id);
+        self::assertSame('usr-2', $all[1]->id);
+
+        $page = $this->users->list(limit: 1, offset: 1);
+        self::assertCount(1, $page);
+        self::assertSame('usr-2', $page[0]->id);
+        self::assertFalse($page[0]->active);
+
+        self::assertSame([], $this->users->list(limit: 0));
+    }
+
+    public function testUserListRejectsNegativeLimitOrOffset(): void
+    {
+        $this->expectException(UserException::class);
+        $this->users->list(limit: -1);
+    }
+
+    public function testUserListRejectsNegativeOffset(): void
+    {
+        $this->expectException(UserException::class);
+        $this->users->list(offset: -1);
+    }
+
+    public function testRoleRepositoryCrudPaginationAndDuplicateNameRejection(): void
+    {
+        $role1 = new Role('role-1', 'editor', 'Content Editor', ['entity.create', 'entity.update']);
+        $role2 = new Role('role-2', 'admin', 'Administrator', ['*']);
+
+        $this->roles->save($role1);
+        $this->roles->save($role2);
+
+        $loadedById = $this->roles->findById('role-1');
+        self::assertNotNull($loadedById);
+        self::assertSame('editor', $loadedById->name);
+        self::assertSame(['entity.create', 'entity.update'], $loadedById->permissions);
+
+        $loadedByName = $this->roles->findByName('admin');
+        self::assertNotNull($loadedByName);
+        self::assertSame('role-2', $loadedByName->id);
+        self::assertNull($this->roles->findById('missing'));
+        self::assertNull($this->roles->findByName('missing'));
+
+        // Update existing role
+        $this->roles->save(new Role('role-1', 'editor', 'Senior Editor', ['entity.publish']));
+        $updated = $this->roles->findById('role-1');
+        self::assertNotNull($updated);
+        self::assertSame('Senior Editor', $updated->label);
+        self::assertSame(['entity.publish'], $updated->permissions);
+
+        // List ordered by name ASC: admin, editor
+        $listed = $this->roles->list();
+        self::assertCount(2, $listed);
+        self::assertSame('admin', $listed[0]->name);
+        self::assertSame('editor', $listed[1]->name);
+
+        $paged = $this->roles->list(limit: 1, offset: 1);
+        self::assertCount(1, $paged);
+        self::assertSame('editor', $paged[0]->name);
+        self::assertSame([], $this->roles->list(limit: 0));
+
+        // Duplicate role name throws UserException
+        $this->expectException(UserException::class);
+        $this->roles->save(new Role('role-3', 'admin', 'Duplicate Admin'));
+    }
+
+    public function testRoleListRejectsNegativeBounds(): void
+    {
+        $this->expectException(UserException::class);
+        $this->roles->list(limit: -1);
+    }
+
+    public function testRoleListRejectsNegativeOffset(): void
+    {
+        $this->expectException(UserException::class);
+        $this->roles->list(offset: -1);
+    }
+}
