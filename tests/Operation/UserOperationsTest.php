@@ -1,0 +1,950 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests\Operation;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Kernel;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Database\Driver\DbalConnection;
+use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
+use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Exception\DuplicateUserException;
+use PhrameCms\User\Exception\TokenRevokedException;
+use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Model\User;
+use PhrameCms\User\Operation\AgentTokenCreateOperation;
+use PhrameCms\User\Operation\AgentTokenListOperation;
+use PhrameCms\User\Operation\AgentTokenRevokeOperation;
+use PhrameCms\User\Operation\AuditListOperation;
+use PhrameCms\User\Operation\OperationSupport;
+use PhrameCms\User\Operation\RoleCreateOperation;
+use PhrameCms\User\Operation\RoleListOperation;
+use PhrameCms\User\Operation\UserAssignRoleOperation;
+use PhrameCms\User\Operation\UserCreateOperation;
+use PhrameCms\User\Operation\UserListOperation;
+use PhrameCms\User\Repository\DatabaseUserRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Tests\Support\FixedClock;
+use PhrameCms\User\UserModule;
+use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
+use Psr\Container\ContainerInterface;
+
+final class UserOperationsTest extends TestCase
+{
+    public function testEndToEndAdminWorkflowAgentTokenEnforcementAndZeroSecretLeakage(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $tokens = $this->getService($container, AgentTokenRepositoryInterface::class);
+        $authenticator = $this->getService($container, TokenAuthenticatorInterface::class);
+        $connection = $this->getService($container, ConnectionInterface::class);
+
+        // Seed an admin role and admin user so RbacPolicyEnforcer resolves human role permissions from DB
+        $now = $clock->now();
+        $roles->save(new Role('role-admin', 'admin', 'Administrator', ['*']));
+        $users->save(new User('usr-admin', 'root', 'root@example.com', true, ['role-admin'], $now, $now));
+
+        $adminActor = new AuthenticatedActor('usr-admin', ActorType::Human);
+        $guestActor = new AuthenticatedActor('usr-guest', ActorType::Human);
+
+        // 1. Unauthorized actor is blocked & audited (success: false)
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'agent_token.create',
+                input: ['name' => 'rogue-bot', 'scopes' => ['*']],
+                context: new ExecutionContext($guestActor, 'corr-unauth'),
+            ));
+            self::fail('Expected AuthorizationException for unauthorized guest.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 2. Authorized admin creates a role, creates a user with secret password, and assigns a role
+        $roleResult = $bus->execute(new OperationRequest(
+            operation: 'role.create',
+            input: [
+                'id' => 'role-editor',
+                'name' => 'editor',
+                'label' => 'Content Editor',
+                'permissions' => ['user.read', 'entity.article.write'],
+            ],
+            context: new ExecutionContext($adminActor, 'corr-role-create'),
+        ));
+        self::assertTrue($roleResult->data['created'] ?? false);
+        self::assertSame('role:role-editor', $roleResult->target);
+        self::assertNotNull($roleResult->afterHash);
+
+        $secretPassword = 'Correct-Horse-Battery-Staple-99!';
+        $userResult = $bus->execute(new OperationRequest(
+            operation: 'user.create',
+            input: [
+                'id' => 'usr-alice',
+                'username' => 'alice',
+                'email' => 'alice@example.com',
+                'password' => $secretPassword,
+            ],
+            context: new ExecutionContext($adminActor, 'corr-user-create'),
+        ));
+        self::assertTrue($userResult->data['created'] ?? false);
+        self::assertSame('user:usr-alice', $userResult->target);
+        self::assertNull($userResult->beforeHash);
+        self::assertIsString($userResult->afterHash);
+        self::assertStringStartsWith('sha256:', $userResult->afterHash);
+        self::assertSame(71, strlen($userResult->afterHash));
+        self::assertSame(['before' => null, 'after' => $userResult->data['user']], $userResult->diff);
+        /** @var array{active: bool} $createdUserData */
+        $createdUserData = $userResult->data['user'];
+        self::assertTrue($createdUserData['active']);
+        self::assertStringNotContainsString($secretPassword, json_encode($userResult->data, JSON_THROW_ON_ERROR));
+
+        $assignResult = $bus->execute(new OperationRequest(
+            operation: 'user.assign_role',
+            input: ['user_id' => 'usr-alice', 'role_id' => 'role-editor'],
+            context: new ExecutionContext($adminActor, 'corr-assign-role'),
+        ));
+        self::assertTrue($assignResult->data['assigned'] ?? false);
+        self::assertSame(['role-editor'], $assignResult->data['role_ids'] ?? null);
+        self::assertSame(['before' => ['role_ids' => []], 'after' => ['role_ids' => ['role-editor']]], $assignResult->diff);
+        self::assertIsString($assignResult->beforeHash);
+        self::assertStringStartsWith('sha256:', $assignResult->beforeHash);
+        self::assertIsString($assignResult->afterHash);
+        self::assertStringStartsWith('sha256:', $assignResult->afterHash);
+
+        // Idempotent re-assignment reports assigned: false
+        $reassignResult = $bus->execute(new OperationRequest(
+            operation: 'user.assign_role',
+            input: ['user_id' => 'usr-alice', 'role_id' => 'role-editor'],
+            context: new ExecutionContext($adminActor, 'corr-reassign-role'),
+        ));
+        self::assertFalse($reassignResult->data['assigned'] ?? true);
+
+        // 3. Authorized admin creates a scoped AI agent token (with on_behalf_of pointing to admin!)
+        $tokenCreateResult = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: [
+                'id' => 'tok-reader',
+                'name' => 'reader-agent',
+                'scopes' => ['user.read', 'audit.read'],
+                'on_behalf_of' => 'usr-admin',
+                'expires_at' => '2026-11-24T12:00:00+00:00',
+            ],
+            context: new ExecutionContext($adminActor, 'corr-token-create'),
+        ));
+
+        self::assertTrue($tokenCreateResult->data['issued'] ?? false);
+        $plaintextToken = $tokenCreateResult->data['plaintext_token'] ?? null;
+        self::assertIsString($plaintextToken);
+        self::assertStringStartsWith('phm_agent_', $plaintextToken);
+
+        // Authenticate the newly issued token -> Agent actor scoped ONLY to user.read & audit.read
+        $agentActor = $authenticator->authenticate($plaintextToken, 'sess-agent-1');
+        self::assertSame('tok-reader', $agentActor->id());
+        self::assertSame(ActorType::Agent, $agentActor->type());
+        self::assertSame('usr-admin', $agentActor->onBehalfOf());
+
+        // 4. Scoped agent executes permitted operations (user.list, audit.list)
+        $usersListResult = $bus->execute(new OperationRequest(
+            operation: 'user.list',
+            input: ['limit' => 10, 'offset' => 0],
+            context: new ExecutionContext($agentActor, 'corr-agent-list-users'),
+        ));
+        self::assertFalse($usersListResult->dryRun);
+        self::assertSame(2, $usersListResult->data['count'] ?? null);
+        self::assertSame(10, $usersListResult->data['limit'] ?? null);
+        self::assertSame(0, $usersListResult->data['offset'] ?? null);
+        /** @var list<array<string, mixed>> $listedUsers */
+        $listedUsers = $usersListResult->data['users'];
+        self::assertIsArray($listedUsers[0]);
+        self::assertArrayHasKey('username', $listedUsers[0]);
+        self::assertStringNotContainsString($secretPassword, json_encode($usersListResult->data, JSON_THROW_ON_ERROR));
+
+        // 5. Scoped agent is DENIED unpermitted operation (user.create) even though onBehalfOf is admin!
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'user.create',
+                input: ['username' => 'escalated', 'email' => 'esc@example.com'],
+                context: new ExecutionContext($agentActor, 'corr-agent-escalate'),
+            ));
+            self::fail('Expected AuthorizationException when agent lacks user.write scope.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 6. Verify agent_token.list & role.list return serialized array entries and never expose secrets
+        $rolesListResult = $bus->execute(new OperationRequest(
+            operation: 'role.list',
+            input: [],
+            context: new ExecutionContext($adminActor, 'corr-role-list-all'),
+        ));
+        self::assertFalse($rolesListResult->dryRun);
+        self::assertSame(2, $rolesListResult->data['count'] ?? null);
+        /** @var list<array<string, mixed>> $listedRoles */
+        $listedRoles = $rolesListResult->data['roles'];
+        self::assertIsArray($listedRoles[0]);
+        self::assertSame('admin', $listedRoles[0]['name'] ?? null);
+
+        $tokenListResult = $bus->execute(new OperationRequest(
+            operation: 'agent_token.list',
+            input: [],
+            context: new ExecutionContext($adminActor, 'corr-token-list'),
+        ));
+        self::assertFalse($tokenListResult->dryRun);
+        self::assertSame(1, $tokenListResult->data['count'] ?? null);
+        /** @var list<array<string, mixed>> $listedTokens */
+        $listedTokens = $tokenListResult->data['tokens'];
+        self::assertIsArray($listedTokens[0]);
+        self::assertSame('tok-reader', $listedTokens[0]['id'] ?? null);
+        $tokenListJson = json_encode($tokenListResult->data, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString($plaintextToken, $tokenListJson);
+        self::assertStringNotContainsString(hash('sha256', $plaintextToken), $tokenListJson);
+
+        // 7. Verify raw audit table AND audit.list contain ZERO plaintext passwords or tokens
+        $auditRows = $connection->query()
+            ->table(UserSchemaInstaller::TABLE_AUDIT_LOG)
+            ->get();
+        self::assertNotEmpty($auditRows);
+        $rawAuditDump = json_encode($auditRows, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString($secretPassword, $rawAuditDump);
+        self::assertStringNotContainsString($plaintextToken, $rawAuditDump);
+
+        $rawUsersDump = json_encode(
+            $connection->query()->table(UserSchemaInstaller::TABLE_USERS)->get(),
+            JSON_THROW_ON_ERROR,
+        );
+        self::assertStringNotContainsString($secretPassword, $rawUsersDump);
+
+        $rawTokensDump = json_encode(
+            $connection->query()->table(UserSchemaInstaller::TABLE_AGENT_TOKENS)->get(),
+            JSON_THROW_ON_ERROR,
+        );
+        self::assertStringNotContainsString($plaintextToken, $rawTokensDump);
+
+        // Query audit.list via OperationBus (both unfiltered and filtered)
+        $auditListAll = $bus->execute(new OperationRequest(
+            operation: 'audit.list',
+            input: ['limit' => 20],
+            context: new ExecutionContext($agentActor, 'corr-audit-list'),
+        ));
+        $auditListJson = json_encode($auditListAll->data, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString($secretPassword, $auditListJson);
+        self::assertStringNotContainsString($plaintextToken, $auditListJson);
+
+        $failedAgentAudits = $bus->execute(new OperationRequest(
+            operation: 'audit.list',
+            input: ['actor_id' => 'tok-reader', 'operation' => 'user.create'],
+            context: new ExecutionContext($agentActor, 'corr-audit-filter'),
+        ));
+        self::assertFalse($failedAgentAudits->dryRun);
+        self::assertSame(1, $failedAgentAudits->data['count'] ?? null);
+        /** @var list<array<string, mixed>> $filteredRecords */
+        $filteredRecords = $failedAgentAudits->data['records'];
+        self::assertIsString($filteredRecords[0]['id'] ?? null);
+        self::assertIsString($filteredRecords[0]['occurred_at'] ?? null);
+        self::assertSame('agent', $filteredRecords[0]['actor_type'] ?? null);
+        self::assertSame('sess-agent-1', $filteredRecords[0]['session_id'] ?? null);
+        self::assertSame('user.create', $filteredRecords[0]['operation'] ?? null);
+        self::assertArrayHasKey('target', $filteredRecords[0]);
+        self::assertNull($filteredRecords[0]['target']);
+        self::assertFalse($filteredRecords[0]['dry_run'] ?? true);
+        self::assertFalse($filteredRecords[0]['success'] ?? true);
+        self::assertArrayHasKey('before_hash', $filteredRecords[0]);
+        self::assertNull($filteredRecords[0]['before_hash']);
+        self::assertArrayHasKey('after_hash', $filteredRecords[0]);
+        self::assertNull($filteredRecords[0]['after_hash']);
+        self::assertSame('corr-agent-escalate', $filteredRecords[0]['correlation_id'] ?? null);
+        self::assertIsArray($filteredRecords[0]['metadata'] ?? null);
+        self::assertSame('tok-reader', $filteredRecords[0]['actor_id'] ?? null);
+        self::assertSame('usr-admin', $filteredRecords[0]['on_behalf_of'] ?? null);
+
+        // 8. Admin revokes the agent token; subsequent authentication is rejected
+        $revokeResult = $bus->execute(new OperationRequest(
+            operation: 'agent_token.revoke',
+            input: ['token_id' => 'tok-reader'],
+            context: new ExecutionContext($adminActor, 'corr-token-revoke'),
+        ));
+        self::assertTrue($revokeResult->data['revoked'] ?? false);
+        self::assertSame('agent_token:tok-reader', $revokeResult->target);
+        self::assertIsArray($revokeResult->diff);
+        /** @var array{before: array<string, mixed>, after: array<string, mixed>} $revokeDiff */
+        $revokeDiff = $revokeResult->diff;
+        self::assertArrayHasKey('revokedAt', $revokeDiff['before']);
+        self::assertNull($revokeDiff['before']['revokedAt']);
+        self::assertNotNull($revokeDiff['after']['revokedAt'] ?? null);
+        self::assertNotNull($tokens->findById('tok-reader')?->revokedAt);
+
+        // Idempotent second revoke returns revoked: false
+        $reRevokeResult = $bus->execute(new OperationRequest(
+            operation: 'agent_token.revoke',
+            input: ['token_id' => 'tok-reader'],
+            context: new ExecutionContext($adminActor, 'corr-token-rerevoke'),
+        ));
+        self::assertFalse($reRevokeResult->data['revoked'] ?? true);
+
+        $this->expectException(TokenRevokedException::class);
+        $authenticator->authenticate($plaintextToken);
+    }
+
+    public function testDryRunBehaviorOnAllMutatingAndReadOnlyOperations(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $tokens = $this->getService($container, AgentTokenRepositoryInterface::class);
+        $audits = $this->getService($container, AuditRepositoryInterface::class);
+
+        $now = $clock->now();
+        $roles->save(new Role('role-existing', 'viewer', 'Viewer', ['user.read']));
+        $users->save(new User('usr-existing', 'bob', 'bob@example.com', true, [], $now, $now));
+
+        $superAdmin = new AuthenticatedActor('sys-admin', ActorType::Human, scopes: ['*']);
+
+        // 1. role.create dry_run: true
+        $roleDry = $bus->execute(new OperationRequest(
+            operation: 'role.create',
+            input: ['name' => 'moderator', 'label' => 'Moderator', 'permissions' => ['user.read']],
+            context: new ExecutionContext($superAdmin, 'dry-role', dryRun: true),
+        ));
+        self::assertTrue($roleDry->dryRun);
+        self::assertFalse($roleDry->data['created'] ?? true);
+        self::assertNull($roles->findByName('moderator'));
+        self::assertSame('role:role_preview', $roleDry->target);
+        self::assertNotNull($roleDry->diff);
+
+        // 2. user.create dry_run: true
+        $userDry = $bus->execute(new OperationRequest(
+            operation: 'user.create',
+            input: [
+                'username' => 'charlie',
+                'email' => 'charlie@example.com',
+                'password' => 'dry-run-secret',
+                'active' => false,
+                'role_ids' => ['role-existing'],
+            ],
+            context: new ExecutionContext($superAdmin, 'dry-user', dryRun: true),
+        ));
+        self::assertTrue($userDry->dryRun);
+        self::assertFalse($userDry->data['created'] ?? true);
+        self::assertNull($users->findByUsername('charlie'));
+        self::assertSame('user:usr_preview', $userDry->target);
+        self::assertStringNotContainsString('dry-run-secret', json_encode($userDry->data, JSON_THROW_ON_ERROR));
+
+        // 3. user.assign_role dry_run: true
+        $assignDry = $bus->execute(new OperationRequest(
+            operation: 'user.assign_role',
+            input: ['user_id' => 'usr-existing', 'role_id' => 'role-existing'],
+            context: new ExecutionContext($superAdmin, 'dry-assign', dryRun: true),
+        ));
+        self::assertTrue($assignDry->dryRun);
+        self::assertFalse($assignDry->data['assigned'] ?? true);
+        self::assertSame(['role-existing'], $assignDry->data['role_ids'] ?? null);
+        self::assertSame([], $users->findById('usr-existing')?->roleIds);
+        self::assertNotNull($assignDry->beforeHash);
+        self::assertNotNull($assignDry->afterHash);
+        self::assertNotSame($assignDry->beforeHash, $assignDry->afterHash);
+
+        // 4. agent_token.create dry_run: true (no plaintext_token, nothing persisted)
+        $tokenCreateDry = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: [
+                'name' => 'dry-bot',
+                'scopes' => ['user.read'],
+                'on_behalf_of' => 'usr-existing',
+                'expires_at' => '2026-12-01T00:00:00+00:00',
+            ],
+            context: new ExecutionContext($superAdmin, 'dry-token-create', dryRun: true),
+        ));
+        self::assertTrue($tokenCreateDry->dryRun);
+        self::assertFalse($tokenCreateDry->data['issued'] ?? true);
+        self::assertArrayNotHasKey('plaintext_token', $tokenCreateDry->data);
+        self::assertSame('agent_token:tok_preview', $tokenCreateDry->target);
+        self::assertSame([], $tokens->list());
+
+        // Create a real token, then test agent_token.revoke dry_run: true
+        $liveToken = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: ['id' => 'tok-live', 'name' => 'live-bot', 'scopes' => ['user.read']],
+            context: new ExecutionContext($superAdmin, 'live-token-create'),
+        ));
+        self::assertTrue($liveToken->data['issued'] ?? false);
+
+        // 5. agent_token.revoke dry_run: true
+        $revokeDry = $bus->execute(new OperationRequest(
+            operation: 'agent_token.revoke',
+            input: ['token_id' => 'tok-live'],
+            context: new ExecutionContext($superAdmin, 'dry-token-revoke', dryRun: true),
+        ));
+        self::assertTrue($revokeDry->dryRun);
+        self::assertFalse($revokeDry->data['revoked'] ?? true);
+        self::assertNull($tokens->findById('tok-live')?->revokedAt);
+        self::assertNotNull($revokeDry->beforeHash);
+        self::assertNotNull($revokeDry->afterHash);
+
+        // Verify audit records captured dryRun: true flags accurately
+        $recent = $audits->recent(limit: 10);
+        self::assertCount(6, $recent);
+        self::assertTrue($recent[0]->dryRun);
+
+        // Non-mutating operations reject dryRun: true via OperationBus
+        foreach (['user.list', 'role.list', 'agent_token.list', 'audit.list'] as $readOp) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: $readOp,
+                    input: [],
+                    context: new ExecutionContext($superAdmin, 'dry-read-' . $readOp, dryRun: true),
+                ));
+                self::fail(sprintf('Expected ValidationException for dryRun on "%s".', $readOp));
+            } catch (ValidationException $e) {
+                self::assertStringContainsString('does not support dry-run', $e->getMessage());
+            }
+        }
+    }
+
+    public function testValidationAndDomainErrorEdgeCasesAcrossAllOperations(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+        $bus = $this->getService($container, OperationBus::class);
+        $admin = new AuthenticatedActor('sys-admin', ActorType::Human, scopes: ['*']);
+
+        // Create baseline role, user, and token
+        $bus->execute(new OperationRequest(
+            'role.create',
+            ['id' => 'r1', 'name' => 'editor', 'label' => 'Editor', 'permissions' => ['user.read']],
+            new ExecutionContext($admin, 'c1'),
+        ));
+        $bus->execute(new OperationRequest(
+            'user.create',
+            ['id' => 'u1', 'username' => 'alice', 'email' => 'alice@example.com'],
+            new ExecutionContext($admin, 'c2'),
+        ));
+        $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['id' => 't1', 'name' => 'bot', 'scopes' => ['user.read']],
+            new ExecutionContext($admin, 'c3'),
+        ));
+
+        // Pagination & role.list
+        $rolePage = $bus->execute(new OperationRequest(
+            'role.list',
+            ['limit' => 1, 'offset' => 0],
+            new ExecutionContext($admin, 'c-role-list'),
+        ));
+        self::assertSame(1, $rolePage->data['count'] ?? null);
+
+        // Invalid email
+        $this->assertThrowsValidation($bus, 'user.create', [
+            'username' => 'bad-email',
+            'email' => 'not-an-email',
+        ], $admin);
+
+        // Blank username
+        $this->assertThrowsValidation($bus, 'user.create', [
+            'username' => '   ',
+            'email' => 'valid@example.com',
+        ], $admin);
+
+        // Unknown role_id in user.create
+        $this->assertThrowsValidation($bus, 'user.create', [
+            'username' => 'dave',
+            'email' => 'dave@example.com',
+            'role_ids' => ['missing-role'],
+        ], $admin);
+
+        // Duplicate username
+        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.create',
+                ['username' => 'alice', 'email' => 'alice2@example.com'],
+                new ExecutionContext($admin, 'c-dup-username'),
+            ));
+        });
+
+        // Duplicate user ID
+        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.create',
+                ['id' => 'u1', 'username' => 'alice2', 'email' => 'alice2@example.com'],
+                new ExecutionContext($admin, 'c-dup-userid'),
+            ));
+        });
+
+        // user.assign_role missing user / missing role
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.assign_role',
+                ['user_id' => 'missing-user', 'role_id' => 'r1'],
+                new ExecutionContext($admin, 'c-missing-user'),
+            ));
+        });
+
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.assign_role',
+                ['user_id' => 'u1', 'role_id' => 'missing-role'],
+                new ExecutionContext($admin, 'c-missing-role'),
+            ));
+        });
+
+        // role.create duplicate id / duplicate name / blank label
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'role.create',
+                ['id' => 'r1', 'name' => 'other', 'label' => 'Other'],
+                new ExecutionContext($admin, 'c-dup-role-id'),
+            ));
+        });
+
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'role.create',
+                ['name' => 'editor', 'label' => 'Duplicate Editor'],
+                new ExecutionContext($admin, 'c-dup-role-name'),
+            ));
+        });
+
+        $this->assertThrowsValidation($bus, 'role.create', [
+            'name' => 'valid-name',
+            'label' => '   ',
+        ], $admin);
+
+        // agent_token.create invalid expires_at / duplicate id / empty scope entry
+        $this->assertThrowsValidation($bus, 'agent_token.create', [
+            'name' => 'bad-exp',
+            'scopes' => ['user.read'],
+            'expires_at' => 'not-a-datetime',
+        ], $admin);
+
+        $this->assertThrowsValidation($bus, 'agent_token.create', [
+            'name' => 'bad-scope',
+            'scopes' => ['   '],
+        ], $admin);
+
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'agent_token.create',
+                ['id' => 't1', 'name' => 'dup-id', 'scopes' => ['user.read']],
+                new ExecutionContext($admin, 'c-dup-token-id'),
+            ));
+        });
+
+        // agent_token.revoke missing token
+        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'agent_token.revoke',
+                ['token_id' => 'missing-token'],
+                new ExecutionContext($admin, 'c-missing-token'),
+            ));
+        });
+
+        // Unknown additional property rejected by JSON Schema
+        $this->assertThrowsValidation($bus, 'user.list', ['unknown' => 1], $admin);
+        $this->assertThrowsValidation($bus, 'user.list', ['limit' => 201], $admin);
+        $this->assertThrowsValidation($bus, 'user.list', ['limit' => -1], $admin);
+        $this->assertThrowsValidation($bus, 'user.list', ['offset' => -1], $admin);
+    }
+
+    public function testGeneratedIdsPaginationExplicitNullsAndPasswordVerification(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $admin = new AuthenticatedActor('sys-admin', ActorType::Human, scopes: ['*']);
+
+        // Generated role ID & default empty permissions
+        $roleRes = $bus->execute(new OperationRequest(
+            'role.create',
+            ['name' => 'minimal', 'label' => 'Minimal', 'permissions' => ['user.read', 'user.read']],
+            new ExecutionContext($admin, 'c-gen-role'),
+        ));
+        /** @var array{id: string, permissions: list<string>} $createdRole */
+        $createdRole = $roleRes->data['role'];
+        self::assertStringStartsWith('role_', $createdRole['id']);
+        self::assertSame(['user.read'], $createdRole['permissions']);
+
+        // Generated user ID, active: false, explicit password: null, deduplicated role_ids
+        $u1Res = $bus->execute(new OperationRequest(
+            'user.create',
+            [
+                'username' => 'inactive-user',
+                'email' => 'inactive@example.com',
+                'password' => null,
+                'active' => false,
+                'role_ids' => [$createdRole['id'], $createdRole['id']],
+            ],
+            new ExecutionContext($admin, 'c-gen-u1'),
+        ));
+        /** @var array{id: string, active: bool, roleIds: list<string>} $u1 */
+        $u1 = $u1Res->data['user'];
+        self::assertStringStartsWith('usr_', $u1['id']);
+        self::assertFalse($u1['active']);
+        self::assertSame([$createdRole['id']], $u1['roleIds']);
+
+        // Live user with password -> verifyPassword works via DatabaseUserRepository
+        $u2Res = $bus->execute(new OperationRequest(
+            'user.create',
+            [
+                'username' => 'pw-user',
+                'email' => 'pw@example.com',
+                'password' => 'my-strong-pass',
+            ],
+            new ExecutionContext($admin, 'c-gen-u2'),
+        ));
+        /** @var array{id: string} $u2 */
+        $u2 = $u2Res->data['user'];
+        $loadedU2 = $users->findById($u2['id']);
+        self::assertNotNull($loadedU2);
+        self::assertInstanceOf(DatabaseUserRepository::class, $users);
+        self::assertTrue($users->verifyPassword($loadedU2, 'my-strong-pass'));
+        self::assertFalse($users->verifyPassword($loadedU2, 'wrong-pass'));
+
+        // Boundary pagination: limit: 0 and limit: 200, offset: 1
+        self::assertSame(0, $bus->execute(new OperationRequest('user.list', ['limit' => 0], new ExecutionContext($admin, 'c-l0')))->data['count']);
+        self::assertSame(1, $bus->execute(new OperationRequest('user.list', ['limit' => 1, 'offset' => 1], new ExecutionContext($admin, 'c-l1')))->data['count']);
+        self::assertSame(2, $bus->execute(new OperationRequest('user.list', ['limit' => 200], new ExecutionContext($admin, 'c-l200')))->data['count']);
+
+        // Generated token ID with explicit nulls and empty scopes
+        $t1Res = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            [
+                'name' => 'empty-scopes-bot',
+                'scopes' => [],
+                'on_behalf_of' => null,
+                'expires_at' => null,
+            ],
+            new ExecutionContext($admin, 'c-gen-t1'),
+        ));
+        /** @var array{id: string, onBehalfOf: string|null, expiresAt: string|null, scopes: list<string>} $t1 */
+        $t1 = $t1Res->data['token'];
+        self::assertStringStartsWith('tok_', $t1['id']);
+        self::assertNull($t1['onBehalfOf']);
+        self::assertNull($t1['expiresAt']);
+        self::assertSame([], $t1['scopes']);
+
+        // Token list pagination
+        self::assertSame(0, $bus->execute(new OperationRequest('agent_token.list', ['limit' => 0, 'offset' => 0], new ExecutionContext($admin, 'c-tl0')))->data['count']);
+        self::assertSame(1, $bus->execute(new OperationRequest('agent_token.list', ['limit' => 1, 'offset' => 0], new ExecutionContext($admin, 'c-tl1')))->data['count']);
+
+        // Audit list with explicit nulls and verify full record shape
+        $auditRes = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['limit' => 5, 'actor_id' => null, 'operation' => null],
+            new ExecutionContext($admin, 'c-aud-nulls'),
+        ));
+        self::assertSame(5, $auditRes->data['count'] ?? null);
+        /** @var list<array<string, mixed>> $records */
+        $records = $auditRes->data['records'];
+        self::assertArrayHasKey('occurred_at', $records[0]);
+        self::assertArrayHasKey('correlation_id', $records[0]);
+        self::assertArrayHasKey('metadata', $records[0]);
+    }
+
+    public function testSchemasTrimmingSortingDefaultClocksAndDirectValidation(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $registry = $this->getService($container, OperationRegistry::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $tokens = $this->getService($container, AgentTokenRepositoryInterface::class);
+        $tokenManager = $this->getService($container, TokenAuthenticatorInterface::class);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+
+        $validator = new JsonSchemaValidator();
+        $admin = new AuthenticatedActor('sys-admin', ActorType::Human, scopes: ['*']);
+        $ctx = new ExecutionContext($admin, 'corr-schema');
+
+        // Trimming + generated ID lengths + sorting of role_ids
+        $roleZ = $bus->execute(new OperationRequest('role.create', [
+            'id' => 'role-z',
+            'name' => '  zeta-role  ',
+            'label' => '  Zeta Role  ',
+            'permissions' => ['user.read'],
+        ], $ctx));
+        self::assertTrue($validator->validate($roleZ->data, $registry->get('role.create')->metadata()->outputSchema)->isValid());
+        /** @var array{name: string, label: string} $rz */
+        $rz = $roleZ->data['role'];
+        self::assertSame('zeta-role', $rz['name']);
+        self::assertSame('Zeta Role', $rz['label']);
+
+        $roleA = $bus->execute(new OperationRequest('role.create', [
+            'id' => 'role-a',
+            'name' => 'alpha-role',
+            'label' => 'Alpha Role',
+        ], $ctx));
+        $genRoleRes = $bus->execute(new OperationRequest('role.create', [
+            'name' => 'gen-role',
+            'label' => 'Gen Role',
+        ], $ctx));
+        /** @var array{id: string} $genRole */
+        $genRole = $genRoleRes->data['role'];
+        self::assertSame(32 + 5, strlen($genRole['id']));
+        self::assertTrue($validator->validate($roleA->data, $registry->get('role.create')->metadata()->outputSchema)->isValid());
+
+        $userRes = $bus->execute(new OperationRequest('user.create', [
+            'username' => '  trimmed-alice  ',
+            'email' => '  trimmed@example.com  ',
+            'role_ids' => ['role-z'],
+        ], $ctx));
+        self::assertTrue($validator->validate($userRes->data, $registry->get('user.create')->metadata()->outputSchema)->isValid());
+        /** @var array{id: string, username: string, email: string} $trimmedUser */
+        $trimmedUser = $userRes->data['user'];
+        self::assertSame(36, strlen($trimmedUser['id']));
+        self::assertSame('trimmed-alice', $trimmedUser['username']);
+        self::assertSame('trimmed@example.com', $trimmedUser['email']);
+
+        // user.assign_role sorts afterRoles lexicographically
+        $assignRes = $bus->execute(new OperationRequest('user.assign_role', [
+            'user_id' => $trimmedUser['id'],
+            'role_id' => 'role-a',
+        ], $ctx));
+        self::assertTrue($validator->validate($assignRes->data, $registry->get('user.assign_role')->metadata()->outputSchema)->isValid());
+        self::assertSame(['role-a', 'role-z'], $assignRes->data['role_ids'] ?? null);
+
+        // agent_token.create + trim + outputSchema
+        $tokRes = $bus->execute(new OperationRequest('agent_token.create', [
+            'name' => '  trimmed-bot  ',
+            'scopes' => ['user.read'],
+        ], $ctx));
+        self::assertTrue($validator->validate($tokRes->data, $registry->get('agent_token.create')->metadata()->outputSchema)->isValid());
+        /** @var array{id: string, name: string} $tokData */
+        $tokData = $tokRes->data['token'];
+        self::assertSame('trimmed-bot', $tokData['name']);
+
+        // List & revoke outputSchema validation
+        foreach ([
+            ['user.list', []],
+            ['role.list', []],
+            ['agent_token.list', []],
+            ['audit.list', []],
+            ['agent_token.revoke', ['token_id' => $tokData['id']]],
+        ] as [$opName, $opInput]) {
+            $res = $bus->execute(new OperationRequest($opName, $opInput, $ctx));
+            self::assertTrue(
+                $validator->validate($res->data, $registry->get($opName)->metadata()->outputSchema)->isValid(),
+                sprintf('Output schema validation failed for "%s".', $opName),
+            );
+        }
+
+        // Input schema boundaries: empty string rejected, maxLength 64/191 accepted & 65/192 rejected, missing required, additionalProperties
+        $id64 = str_repeat('a', 64);
+        $id65 = str_repeat('a', 65);
+        $name191 = str_repeat('b', 191);
+        $name192 = str_repeat('b', 192);
+
+        self::assertTrue($validator->validate(['id' => $id64, 'name' => $name191, 'label' => $name191], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['id' => $id65, 'name' => 'ok', 'label' => 'ok'], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => $name192, 'label' => 'ok'], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => '', 'label' => 'ok'], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => 'ok'], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => 'ok', 'label' => 'ok', 'extra' => 1], $registry->get('role.create')->metadata()->inputSchema)->isValid());
+
+        self::assertFalse($validator->validate(['name' => 'ok', 'scopes' => ['user.read'], 'on_behalf_of' => $id65], $registry->get('agent_token.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => 'ok'], $registry->get('agent_token.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['name' => 'ok', 'scopes' => ['user.read'], 'extra' => 1], $registry->get('agent_token.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate([], $registry->get('agent_token.revoke')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['token_id' => $id65], $registry->get('agent_token.revoke')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['token_id' => 't', 'extra' => 1], $registry->get('agent_token.revoke')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['user_id' => 'u'], $registry->get('user.assign_role')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['user_id' => 'u', 'role_id' => 'r', 'extra' => 1], $registry->get('user.assign_role')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['username' => 'u'], $registry->get('user.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['username' => 'u', 'email' => 'u@e.com', 'extra' => 1], $registry->get('user.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['limit' => '10'], $registry->get('user.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['actor_id' => ''], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['actor_id' => $name192], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['extra' => 1], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+
+        // Direct OperationSupport & operation execute() validation edge cases + default SystemClock fallback
+        $defaultUserCreate = new UserCreateOperation($users, $roles);
+        $defaultTokenCreate = new AgentTokenCreateOperation($tokenManager, $tokens);
+        $defaultTokenRevoke = new AgentTokenRevokeOperation($tokenManager, $tokens);
+        $roleCreate = new RoleCreateOperation($roles);
+        $userList = new UserListOperation($users);
+        $roleList = new RoleListOperation($roles);
+        $tokenList = new AgentTokenListOperation($tokens);
+        $auditList = new AuditListOperation($this->getService($container, AuditRepositoryInterface::class));
+        $assignRole = new UserAssignRoleOperation($users, $roles);
+
+        self::assertSame(
+            ['a', 'b'],
+            OperationSupport::extractStringList(['items' => ['a', 'a', 'b']], 'items', required: true),
+        );
+        self::assertTrue(array_is_list(OperationSupport::extractStringList(['items' => ['a', 'a', 'b']], 'items')));
+
+        $directInvalidCalls = [
+            ['/limit', static fn(): mixed => $userList->execute(['limit' => '10'], $ctx)],
+            ['/limit', static fn(): mixed => $roleList->execute(['limit' => -1], $ctx)],
+            ['/limit', static fn(): mixed => $tokenList->execute(['limit' => 201], $ctx)],
+            ['/offset', static fn(): mixed => $auditList->execute(['offset' => '0'], $ctx)],
+            ['/offset', static fn(): mixed => $userList->execute(['offset' => -1], $ctx)],
+            ['/username', static fn(): mixed => $defaultUserCreate->execute(['username' => 123, 'email' => 'a@b.com'], $ctx)],
+            ['/active', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'active' => 'yes'], $ctx)],
+            ['/id', static fn(): mixed => $defaultUserCreate->execute(['id' => '   ', 'username' => 'u2', 'email' => 'u2@b.com'], $ctx)],
+            ['/role_ids', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'role_ids' => ['a' => 'b']], $ctx)],
+            ['/role_ids/0', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'role_ids' => ['  ']], $ctx)],
+            ['/password', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'password' => ''], $ctx)],
+            ['/password', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'password' => 123], $ctx)],
+            ['/scopes', static fn(): mixed => $defaultTokenCreate->execute(['name' => 'bot'], $ctx)],
+            ['/user_id', static fn(): mixed => $assignRole->execute(['user_id' => '', 'role_id' => 'r'], $ctx)],
+            ['/name', static fn(): mixed => $roleCreate->execute(['name' => 1, 'label' => 'L'], $ctx)],
+        ];
+
+        foreach ($directInvalidCalls as [$expectedPath, $call]) {
+            try {
+                $call();
+                self::fail(sprintf('Expected ValidationException at "%s".', $expectedPath));
+            } catch (ValidationException $e) {
+                self::assertArrayHasKey($expectedPath, $e->validationResult()->errorsByPath());
+            }
+        }
+
+        // Exercise default SystemClock instances directly
+        $defaultCreatedTok = $defaultTokenCreate->execute(['name' => 'sysclock-bot', 'scopes' => ['user.read']], $ctx);
+        self::assertTrue($defaultCreatedTok->data['issued'] ?? false);
+        /** @var array{id: string} $sysTok */
+        $sysTok = $defaultCreatedTok->data['token'];
+        $defaultRevokedTok = $defaultTokenRevoke->execute(['token_id' => $sysTok['id']], $ctx);
+        self::assertTrue($defaultRevokedTok->data['revoked'] ?? false);
+    }
+
+    public function testFullKernelOperationBusIntegrationOnSqliteWhenAvailable(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+        }
+
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(DbalConnection::fromDsn('sqlite::memory:'), $clock);
+        $bus = $this->getService($kernel->container(), OperationBus::class);
+        $audits = $this->getService($kernel->container(), AuditRepositoryInterface::class);
+
+        $admin = new AuthenticatedActor('sqlite-admin', ActorType::Human, scopes: ['*']);
+
+        $created = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'sqlite-bot', 'scopes' => ['user.read']],
+            new ExecutionContext($admin, 'corr-sqlite-token'),
+        ));
+
+        self::assertTrue($created->data['issued'] ?? false);
+        $plaintext = $created->data['plaintext_token'] ?? null;
+        self::assertIsString($plaintext);
+
+        $records = $audits->recent();
+        self::assertCount(1, $records);
+        self::assertStringNotContainsString($plaintext, json_encode($records[0]->metadata, JSON_THROW_ON_ERROR));
+    }
+
+    private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
+    {
+        $clockModule = new class ($clock) implements ModuleInterface {
+            public function __construct(private readonly FixedClock $clock) {}
+
+            public function name(): string
+            {
+                return 'test.clock';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(ClockInterface::class, fn(): ClockInterface => $this->clock);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([
+            $clockModule,
+            new DatabaseModule($connection),
+            new UserModule(),
+        ]);
+        $kernel->boot();
+
+        return $kernel;
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param class-string<T> $type
+     *
+     * @return T
+     */
+    private function getService(ContainerInterface $container, string $type): object
+    {
+        $service = $container->get($type);
+        self::assertInstanceOf($type, $service);
+
+        return $service;
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     */
+    private function assertThrowsValidation(
+        OperationBus $bus,
+        string $operation,
+        array $input,
+        AuthenticatedActor $actor,
+    ): void {
+        $this->assertThrows(ValidationException::class, static function () use ($bus, $operation, $input, $actor): void {
+            $bus->execute(new OperationRequest($operation, $input, new ExecutionContext($actor, 'corr-val')));
+        });
+    }
+
+    /**
+     * @param class-string<\Throwable> $expectedClass
+     * @param callable(): void $callback
+     */
+    private function assertThrows(string $expectedClass, callable $callback): void
+    {
+        try {
+            $callback();
+            self::fail(sprintf('Expected %s to be thrown.', $expectedClass));
+        } catch (\Throwable $e) {
+            self::assertInstanceOf($expectedClass, $e);
+        }
+    }
+}

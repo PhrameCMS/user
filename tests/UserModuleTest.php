@@ -1,0 +1,340 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use PhrameCms\Core\Audit\AuditRecord;
+use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\ContainerException;
+use PhrameCms\Core\Kernel;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Routing\Contract\RouteProviderInterface;
+use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Route;
+use PhrameCms\Routing\RouteCollection;
+use PhrameCms\Routing\RoutingModule;
+use PhrameCms\User\Audit\DatabaseAuditLogger;
+use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
+use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Http\BearerAuthMiddleware;
+use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
+use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseUserRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Security\RbacPolicyEnforcer;
+use PhrameCms\User\Tests\Support\FixedClock;
+use PhrameCms\User\UserModule;
+use PHPUnit\Framework\Assert;
+use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
+use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use stdClass;
+
+final class UserModuleTest extends TestCase
+{
+    public function testModuleMetadataAndKernelWiringReplacesCoreDevStubsAndRegistersAllOperations(): void
+    {
+        $connection = new InMemoryConnection();
+        $userModule = new UserModule();
+
+        self::assertSame('phrame.user', $userModule->name());
+        self::assertSame(['phrame.database'], $userModule->dependencies());
+
+        // Pass UserModule before DatabaseModule to verify topological ordering
+        $kernel = new Kernel([$userModule, new DatabaseModule($connection)]);
+        $kernel->boot();
+
+        $resolvedOrder = array_map(static fn(ModuleInterface $m): string => $m->name(), $kernel->modules());
+        self::assertSame(['phrame.database', 'phrame.user'], $resolvedOrder);
+
+        $container = $kernel->container();
+
+        self::assertInstanceOf(RbacPolicyEnforcer::class, $container->get(PolicyEnforcerInterface::class));
+        self::assertInstanceOf(DatabaseAuditLogger::class, $container->get(AuditLoggerInterface::class));
+        self::assertInstanceOf(DatabaseAuditLogger::class, $container->get(AuditRepositoryInterface::class));
+        self::assertSame(
+            $container->get(AuditLoggerInterface::class),
+            $container->get(AuditRepositoryInterface::class),
+        );
+
+        self::assertInstanceOf(DatabaseUserRepository::class, $container->get(UserRepositoryInterface::class));
+        self::assertInstanceOf(DatabaseRoleRepository::class, $container->get(RoleRepositoryInterface::class));
+        self::assertInstanceOf(DatabaseAgentTokenRepository::class, $container->get(AgentTokenRepositoryInterface::class));
+        self::assertInstanceOf(AgentTokenManager::class, $container->get(TokenAuthenticatorInterface::class));
+
+        foreach ([
+            UserSchemaInstaller::TABLE_USERS,
+            UserSchemaInstaller::TABLE_ROLES,
+            UserSchemaInstaller::TABLE_USER_ROLES,
+            UserSchemaInstaller::TABLE_AGENT_TOKENS,
+            UserSchemaInstaller::TABLE_AUDIT_LOG,
+        ] as $table) {
+            self::assertTrue($connection->schema()->hasTable($table));
+        }
+
+        $registry = $container->get(OperationRegistry::class);
+        self::assertInstanceOf(OperationRegistry::class, $registry);
+
+        $expectedOperations = [
+            'user.list' => [['user.read'], false, false],
+            'user.create' => [['user.write'], true, true],
+            'user.assign_role' => [['user.admin'], true, true],
+            'role.list' => [['role.read'], false, false],
+            'role.create' => [['role.admin'], true, true],
+            'agent_token.list' => [['agent_token.read'], false, false],
+            'agent_token.create' => [['agent_token.write'], true, true],
+            'agent_token.revoke' => [['agent_token.write'], true, true],
+            'audit.list' => [['audit.read'], false, false],
+        ];
+
+        self::assertCount(count($expectedOperations), $registry->all());
+
+        foreach ($expectedOperations as $name => [$permissions, $mutatesState, $supportsDryRun]) {
+            self::assertTrue($registry->has($name), sprintf('Missing operation "%s".', $name));
+            $meta = $registry->get($name)->metadata();
+            self::assertSame($permissions, $meta->requiredPermissions);
+            self::assertSame($mutatesState, $meta->mutatesState);
+            self::assertSame($supportsDryRun, $meta->supportsDryRun);
+        }
+
+        // Verify OperationBus uses RbacPolicyEnforcer + DatabaseAuditLogger immediately after boot
+        $bus = $container->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $unauthorized = new AuthenticatedActor('usr-guest', ActorType::Human);
+
+        try {
+            $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($unauthorized, 'corr-boot-deny')));
+            self::fail('Expected AuthorizationException from RbacPolicyEnforcer.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $audit = $container->get(AuditRepositoryInterface::class);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $audit);
+        $records = $audit->recent();
+        self::assertCount(1, $records);
+        self::assertInstanceOf(AuditRecord::class, $records[0]);
+        self::assertFalse($records[0]->success);
+        self::assertSame('user.list', $records[0]->operation);
+        self::assertSame('usr-guest', $records[0]->actorId);
+        self::assertSame('corr-boot-deny', $records[0]->correlationId);
+    }
+
+    public function testRoutingIntegrationRegistersAndTagsBearerAuthMiddlewareInHttpKernel(): void
+    {
+        $psr17 = new Psr17Factory();
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+
+        $appModule = new class ($psr17, $clock) implements ModuleInterface {
+            public function __construct(
+                private readonly Psr17Factory $psr17,
+                private readonly FixedClock $clock,
+            ) {}
+
+            public function name(): string
+            {
+                return 'test.http_app';
+            }
+
+            public function dependencies(): array
+            {
+                return [RoutingModule::NAME, UserModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(ClockInterface::class, fn(): ClockInterface => $this->clock);
+
+                $provider = new class ($this->psr17) implements RouteProviderInterface {
+                    public function __construct(private readonly Psr17Factory $psr17) {}
+
+                    public function registerRoutes(RouteCollection $routes): void
+                    {
+                        $routes->add(new Route(
+                            name: 'public.ping',
+                            methods: ['GET'],
+                            path: '/public',
+                            handler: fn(): ResponseInterface => $this->psr17->createResponse(200)
+                                ->withBody($this->psr17->createStream('pong')),
+                            meta: ['public' => true],
+                        ));
+
+                        $routes->add(new Route(
+                            name: 'protected.whoami',
+                            methods: ['GET'],
+                            path: '/whoami',
+                            handler: function (ServerRequestInterface $request): ResponseInterface {
+                                $actor = $request->getAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE);
+                                Assert::assertInstanceOf(AuthenticatedActor::class, $actor);
+
+                                $payload = json_encode([
+                                    'id' => $actor->id(),
+                                    'type' => $actor->type()->value,
+                                    'scopes' => $actor->scopes(),
+                                ], JSON_THROW_ON_ERROR);
+
+                                return $this->psr17->createResponse(200)
+                                    ->withHeader('Content-Type', 'application/json')
+                                    ->withBody($this->psr17->createStream($payload));
+                            },
+                        ));
+                    }
+                };
+
+                $builder->singleton('test.routes', static fn(): RouteProviderInterface => $provider, [RouteProviderInterface::SERVICE_TAG]);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([
+            new DatabaseModule('memory'),
+            new RoutingModule(),
+            new UserModule(),
+            $appModule,
+        ]);
+        $kernel->boot();
+
+        $container = $kernel->container();
+        self::assertTrue($container->has(BearerAuthMiddleware::class));
+        self::assertInstanceOf(BearerAuthMiddleware::class, $container->get(BearerAuthMiddleware::class));
+
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        // Public route succeeds without Authorization header
+        $publicResponse = $httpKernel->handle($psr17->createServerRequest('GET', '/public'));
+        self::assertSame(200, $publicResponse->getStatusCode());
+        self::assertSame('pong', (string) $publicResponse->getBody());
+
+        // Protected route rejects missing token with 401 RFC 9457 JSON
+        $unauthResponse = $httpKernel->handle($psr17->createServerRequest('GET', '/whoami'));
+        self::assertSame(401, $unauthResponse->getStatusCode());
+        self::assertSame('application/problem+json', $unauthResponse->getHeaderLine('Content-Type'));
+
+        // Issue token via OperationBus and authenticate through HttpKernel
+        $bus = $container->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $admin = new AuthenticatedActor('admin-1', ActorType::Human, scopes: ['agent_token.write']);
+        $issuedResult = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: ['name' => 'http-bot', 'scopes' => ['user.read']],
+            context: new ExecutionContext($admin, 'corr-issue-http'),
+        ));
+
+        $plaintextToken = $issuedResult->data['plaintext_token'] ?? null;
+        self::assertIsString($plaintextToken);
+
+        $authedRequest = $psr17->createServerRequest('GET', '/whoami')
+            ->withHeader('Authorization', 'Bearer ' . $plaintextToken);
+        $authedResponse = $httpKernel->handle($authedRequest);
+
+        self::assertSame(200, $authedResponse->getStatusCode());
+        $decoded = json_decode((string) $authedResponse->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertSame('agent', $decoded['type'] ?? null);
+        self::assertSame(['user.read'], $decoded['scopes'] ?? null);
+    }
+
+    public function testAutoInstallSchemaCanBeDisabledAndInvalidServiceOverridesFailFast(): void
+    {
+        $connection = new InMemoryConnection();
+        $kernel = new Kernel([
+            new DatabaseModule($connection),
+            new UserModule(autoInstallSchema: false),
+        ]);
+        $kernel->boot();
+
+        self::assertFalse($connection->schema()->hasTable(UserSchemaInstaller::TABLE_USERS));
+
+        $badInstallerModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_installer';
+            }
+
+            public function dependencies(): array
+            {
+                return [UserModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(UserSchemaInstaller::class, static fn(): object => new stdClass());
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $badInstallerKernel = new Kernel([
+            new DatabaseModule('memory'),
+            new UserModule(),
+            $badInstallerModule,
+        ]);
+
+        try {
+            $badInstallerKernel->boot();
+            self::fail('Expected UserException when UserSchemaInstaller is overridden with non-installer.');
+        } catch (UserException $e) {
+            self::assertStringContainsString('must be an instance of', $e->getMessage());
+        }
+
+        $badConnectionModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_connection';
+            }
+
+            public function dependencies(): array
+            {
+                return [DatabaseModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(ConnectionInterface::class, static fn(): object => new stdClass());
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $badConnectionKernel = new Kernel([
+            new DatabaseModule('memory'),
+            $badConnectionModule,
+            new UserModule(),
+        ]);
+
+        try {
+            $badConnectionKernel->boot();
+            self::fail('Expected ContainerException wrapping UserException on invalid ConnectionInterface.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(UserException::class, $e->getPrevious());
+            self::assertStringContainsString('must be an instance of', $e->getPrevious()->getMessage());
+        }
+    }
+}
