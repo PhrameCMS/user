@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests\Model;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use JsonSerializable;
+use PhrameCms\User\Model\User;
+use PHPUnit\Framework\TestCase;
+
+final class UserModelTest extends TestCase
+{
+    public function testToArrayAndJsonSerializationOmitPasswordHashAndSerializeTimestamps(): void
+    {
+        $createdAt = new DateTimeImmutable('2026-11-23T10:15:30+00:00', new DateTimeZone('UTC'));
+        $updatedAt = new DateTimeImmutable('2026-11-23T11:45:00+00:00', new DateTimeZone('UTC'));
+        $secretHash = '$argon2id$v=19$m=65536,t=4,p=1$supersecret$hashvalue';
+
+        $user = new User(
+            id: 'usr-1',
+            username: 'alice',
+            email: 'alice@example.com',
+            active: true,
+            roleIds: ['role-editor', 'role-author'],
+            createdAt: $createdAt,
+            updatedAt: $updatedAt,
+            passwordHash: $secretHash,
+        );
+
+        self::assertInstanceOf(JsonSerializable::class, $user);
+        self::assertSame($secretHash, $user->passwordHash());
+
+        $expected = [
+            'id' => 'usr-1',
+            'username' => 'alice',
+            'email' => 'alice@example.com',
+            'active' => true,
+            'roleIds' => ['role-editor', 'role-author'],
+            'createdAt' => '2026-11-23T10:15:30+00:00',
+            'updatedAt' => '2026-11-23T11:45:00+00:00',
+        ];
+
+        $array = $user->toArray();
+        self::assertSame($expected, $array);
+        self::assertArrayNotHasKey('passwordHash', $array);
+        self::assertArrayNotHasKey('password_hash', $array);
+
+        self::assertSame($expected, $user->jsonSerialize());
+        self::assertSame($expected, $user->__debugInfo());
+
+        $encoded = json_encode($user, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString($secretHash, $encoded);
+        self::assertStringNotContainsString('passwordHash', $encoded);
+        self::assertSame($expected, json_decode($encoded, true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    public function testPasswordHashDefaultsToNull(): void
+    {
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00');
+        $user = new User(
+            id: 'usr-2',
+            username: 'bob',
+            email: 'bob@example.com',
+            active: false,
+            roleIds: [],
+            createdAt: $now,
+            updatedAt: $now,
+        );
+
+        self::assertNull($user->passwordHash());
+        self::assertFalse($user->toArray()['active']);
+        self::assertSame([], $user->toArray()['roleIds']);
+    }
+}

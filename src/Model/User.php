@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Model;
+
+use DateTimeImmutable;
+use DateTimeInterface;
+use JsonSerializable;
+
+final readonly class User implements JsonSerializable
+{
+    /**
+     * @param list<string> $roleIds
+     */
+    public function __construct(
+        public string $id,
+        public string $username,
+        public string $email,
+        public bool $active,
+        public array $roleIds,
+        public DateTimeImmutable $createdAt,
+        public DateTimeImmutable $updatedAt,
+        private ?string $passwordHash = null,
+    ) {}
+
+    public function passwordHash(): ?string
+    {
+        return $this->passwordHash;
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     username: string,
+     *     email: string,
+     *     active: bool,
+     *     roleIds: list<string>,
+     *     createdAt: string,
+     *     updatedAt: string,
+     * }
+     */
+    public function toArray(): array
+    {
+        return [
+            'id' => $this->id,
+            'username' => $this->username,
+            'email' => $this->email,
+            'active' => $this->active,
+            'roleIds' => $this->roleIds,
+            'createdAt' => $this->createdAt->format(DateTimeInterface::ATOM),
+            'updatedAt' => $this->updatedAt->format(DateTimeInterface::ATOM),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     username: string,
+     *     email: string,
+     *     active: bool,
+     *     roleIds: list<string>,
+     *     createdAt: string,
+     *     updatedAt: string,
+     * }
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->toArray();
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     username: string,
+     *     email: string,
+     *     active: bool,
+     *     roleIds: list<string>,
+     *     createdAt: string,
+     *     updatedAt: string,
+     * }
+     */
+    public function __debugInfo(): array
+    {
+        return $this->toArray();
+    }
+}
