@@ -1,0 +1,337 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests\Security;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PhrameCms\Core\Audit\InMemoryAuditLogger;
+use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationMetadata;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Model\User;
+use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseUserRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Security\RbacPolicyEnforcer;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+final class RbacPolicyEnforcerTest extends TestCase
+{
+    private InMemoryConnection $connection;
+    private DatabaseRoleRepository $roles;
+    private DatabaseUserRepository $users;
+    private RbacPolicyEnforcer $enforcer;
+
+    protected function setUp(): void
+    {
+        $this->connection = new InMemoryConnection();
+        (new UserSchemaInstaller($this->connection))->install();
+        $this->roles = new DatabaseRoleRepository($this->connection);
+        $this->users = new DatabaseUserRepository($this->connection);
+        $this->enforcer = new RbacPolicyEnforcer($this->roles, $this->users);
+    }
+
+    public function testHumanActorWithRolePermissionIsAllowedAndMissingPermissionThrows(): void
+    {
+        $this->roles->save(new Role(
+            id: 'role-editor',
+            name: 'editor',
+            label: 'Editor',
+            permissions: ['entity.content.article.create_draft', 'entity.content.article.read'],
+        ));
+
+        $human = new AuthenticatedActor(
+            id: 'usr-editor',
+            type: ActorType::Human,
+            scopes: ['config.read'],
+            roleIds: ['role-editor', 'role-editor'],
+        );
+
+        $this->enforcer->assertAllowed($human, 'article.draft', ['entity.content.article.create_draft']);
+        $this->enforcer->assertAllowed($human, 'article.combo', [
+            'entity.content.article.create_draft',
+            'entity.content.article.read',
+            'config.read',
+        ]);
+        $this->enforcer->assertAllowed($human, 'public.ping', []);
+
+        try {
+            $this->enforcer->assertAllowed($human, 'article.publish', [
+                'entity.content.article.create_draft',
+                'entity.content.article.publish',
+            ]);
+            self::fail('Expected AuthorizationException when human lacks required permission.');
+        } catch (AuthorizationException $e) {
+            self::assertSame('usr-editor', $e->actorId());
+            self::assertSame('article.publish', $e->operation());
+            self::assertSame(
+                ['entity.content.article.create_draft', 'entity.content.article.publish'],
+                $e->requiredPermissions(),
+            );
+            self::assertStringContainsString('entity.content.article.publish', $e->getMessage());
+        }
+    }
+
+    public function testHumanActorResolvesRolesFromUserRepositoryAndRejectsInactiveUsers(): void
+    {
+        $this->roles->save(new Role('role-admin', 'admin', 'Admin', ['*']));
+        $this->roles->save(new Role('role-author', 'author', 'Author', ['entity.content.article.create_draft']));
+
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User('usr-active', 'alice', 'alice@example.com', true, ['role-author'], $now, $now));
+        $this->users->save(new User('usr-noroles', 'charlie', 'charlie@example.com', true, [], $now, $now));
+        $this->users->save(new User('usr-inactive', 'bob', 'bob@example.com', false, ['role-admin'], $now, $now));
+
+        // Generic ActorInterface (not AuthenticatedActor) resolves roles from UserRepository
+        $genericHuman = new class ('usr-active') implements ActorInterface {
+            public function __construct(private readonly string $id) {}
+
+            public function id(): string
+            {
+                return $this->id;
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        $this->enforcer->assertAllowed($genericHuman, 'article.draft', ['entity.content.article.create_draft']);
+
+        // Also works with AuthenticatedActor when roleIds is empty and UserRepository has roles
+        $actorWithoutRoleIds = new AuthenticatedActor('usr-active', ActorType::Human);
+        $this->enforcer->assertAllowed($actorWithoutRoleIds, 'article.draft', ['entity.content.article.create_draft']);
+
+        // Existing roleIds on AuthenticatedActor are preserved when UserRepository record has empty roleIds
+        $actorWithExplicitRoleIds = new AuthenticatedActor('usr-noroles', ActorType::Human, roleIds: ['role-author']);
+        $this->enforcer->assertAllowed($actorWithExplicitRoleIds, 'article.draft', ['entity.content.article.create_draft']);
+
+        // Unknown role ID grants nothing (deny-by-default)
+        $unknownRoleActor = new AuthenticatedActor('usr-no-role', ActorType::Human, roleIds: ['role-does-not-exist']);
+        try {
+            $this->enforcer->assertAllowed($unknownRoleActor, 'article.draft', ['entity.content.article.create_draft']);
+            self::fail('Expected AuthorizationException for unknown role.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // Inactive user is denied even when assigned super-admin role and even on empty requiredPermissions
+        $inactiveActor = new AuthenticatedActor('usr-inactive', ActorType::Human, roleIds: ['role-admin']);
+        try {
+            $this->enforcer->assertAllowed($inactiveActor, 'system.status', []);
+            self::fail('Expected AuthorizationException for inactive human user.');
+        } catch (AuthorizationException $e) {
+            self::assertStringContainsString('inactive', $e->getMessage());
+        }
+    }
+
+    public function testEnforcerWorksWithoutUserRepositoryUsingActorRoleIds(): void
+    {
+        $this->roles->save(new Role('role-reader', 'reader', 'Reader', ['entity.content.read']));
+        $enforcerWithoutUsers = new RbacPolicyEnforcer($this->roles);
+
+        $human = new AuthenticatedActor('usr-1', ActorType::Human, roleIds: ['role-reader']);
+        $enforcerWithoutUsers->assertAllowed($human, 'content.read', ['entity.content.read']);
+
+        $this->expectException(AuthorizationException::class);
+        $enforcerWithoutUsers->assertAllowed($human, 'content.write', ['entity.content.write']);
+    }
+
+    public function testAgentActorIsStrictlyBoundToExplicitScopesAndNeverInheritsAdminOnBehalfOf(): void
+    {
+        $this->roles->save(new Role('role-superadmin', 'superadmin', 'Super Admin', ['*']));
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User(
+            id: 'usr-admin',
+            username: 'rootadmin',
+            email: 'admin@example.com',
+            active: true,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+
+        // Even if onBehalfOf is an admin user AND even if roleIds was populated on the actor,
+        // ActorType::Agent MUST strictly honor only its explicit token scopes.
+        $agent = new AuthenticatedActor(
+            id: 'tok-agent-1',
+            type: ActorType::Agent,
+            scopes: ['entity.content.article.create_draft'],
+            onBehalfOf: 'usr-admin',
+            sessionId: 'sess-mcp-1',
+            roleIds: ['role-superadmin'],
+        );
+
+        $this->enforcer->assertAllowed($agent, 'article.create_draft', ['entity.content.article.create_draft']);
+        $this->enforcer->assertAllowed($agent, 'public.ping', []);
+
+        $this->expectException(AuthorizationException::class);
+        $this->enforcer->assertAllowed($agent, 'article.publish', ['entity.content.article.publish']);
+    }
+
+    public function testSystemActorRequiresExplicitInternalSystemContext(): void
+    {
+        $systemActor = new AuthenticatedActor('system', ActorType::System);
+
+        // Allowed when internal_system === true
+        $this->enforcer->assertAllowed(
+            $systemActor,
+            'schema.migrate',
+            ['schema.modify', 'user.admin'],
+            [RbacPolicyEnforcer::INTERNAL_SYSTEM_CONTEXT_KEY => true],
+        );
+
+        // Denied when context omits internal_system or uses non-boolean-true values
+        foreach ([
+            [],
+            [RbacPolicyEnforcer::INTERNAL_SYSTEM_CONTEXT_KEY => false],
+            [RbacPolicyEnforcer::INTERNAL_SYSTEM_CONTEXT_KEY => 1],
+            [RbacPolicyEnforcer::INTERNAL_SYSTEM_CONTEXT_KEY => 'true'],
+        ] as $invalidContext) {
+            try {
+                $this->enforcer->assertAllowed($systemActor, 'public.ping', [], $invalidContext);
+                self::fail('Expected AuthorizationException for System actor without strict internal_system=true.');
+            } catch (AuthorizationException $e) {
+                self::assertSame('system', $e->actorId());
+                self::assertStringContainsString('internal system', $e->getMessage());
+            }
+        }
+    }
+
+    #[DataProvider('wildcardMatchingProvider')]
+    public function testSegmentBoundaryWildcardMatching(string $granted, string $required, bool $expected): void
+    {
+        self::assertSame($expected, RbacPolicyEnforcer::matchesPermission($granted, $required));
+
+        $agent = new AuthenticatedActor('tok-wildcard', ActorType::Agent, scopes: [$granted]);
+
+        if ($expected) {
+            $this->enforcer->assertAllowed($agent, 'test.op', [$required]);
+            $this->addToAssertionCount(1);
+        } else {
+            $this->expectException(AuthorizationException::class);
+            $this->enforcer->assertAllowed($agent, 'test.op', [$required]);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string, 2: bool}>
+     */
+    public static function wildcardMatchingProvider(): iterable
+    {
+        yield 'exact match' => ['entity.content.article.create_draft', 'entity.content.article.create_draft', true];
+        yield 'exact mismatch' => ['entity.content.article.create_draft', 'entity.content.article.publish', false];
+        yield 'super-admin star matches any valid permission' => ['*', 'entity.content.article.delete', true];
+        yield 'segment wildcard matches direct child' => ['entity.content.*', 'entity.content.read', true];
+        yield 'segment wildcard matches nested child' => ['entity.content.*', 'entity.content.article.delete', true];
+        yield 'segment wildcard rejects sibling prefix with underscore' => ['entity.content.*', 'entity.content_type.read', false];
+        yield 'segment wildcard rejects bare prefix without child' => ['entity.content.*', 'entity.content', false];
+        yield 'partial segment wildcard is rejected' => ['entity.content.art*', 'entity.content.article.delete', false];
+        yield 'middle wildcard is rejected' => ['entity.*.read', 'entity.content.read', false];
+        yield 'leading dot wildcard is rejected' => ['.*', 'entity.read', false];
+        yield 'double dot wildcard is rejected' => ['entity..*', 'entity..read', false];
+        yield 'empty grant is rejected' => ['', 'entity.read', false];
+        yield 'whitespace grant is rejected' => ['   ', 'entity.read', false];
+        yield 'leading dot grant is rejected' => ['.entity.read', 'entity.read', false];
+        yield 'trailing dot grant is rejected' => ['entity.read.', 'entity.read', false];
+        yield 'whitespace inside grant is rejected' => ['entity. read', 'entity. read', false];
+        yield 'super-admin star does not match empty required' => ['*', '', false];
+        yield 'super-admin star does not match malformed required' => ['*', 'entity..read', false];
+        yield 'super-admin star does not match leading dot required' => ['*', '.entity.read', false];
+        yield 'super-admin star does not match trailing dot required' => ['*', 'entity.read.', false];
+        yield 'super-admin star does not match wildcard required' => ['*', 'entity.*', false];
+        yield 'super-admin star does not match whitespace required' => ['*', 'entity. read', false];
+    }
+
+    public function testIntegrationWithCoreOperationBus(): void
+    {
+        $registry = new OperationRegistry();
+        $registry->register(new class implements OperationInterface {
+            public function metadata(): OperationMetadata
+            {
+                return new OperationMetadata(
+                    name: 'article.publish',
+                    description: 'Publish article',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                    requiredPermissions: ['entity.content.article.publish'],
+                );
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                return new OperationResult(data: ['published' => true], target: 'art-1');
+            }
+        });
+
+        $audit = new InMemoryAuditLogger();
+        $bus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: $this->enforcer,
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $audit,
+        );
+
+        $this->roles->save(new Role('role-publisher', 'publisher', 'Publisher', ['entity.content.article.*']));
+        $publisher = new AuthenticatedActor('usr-pub', ActorType::Human, roleIds: ['role-publisher']);
+
+        $result = $bus->execute(new OperationRequest(
+            operation: 'article.publish',
+            input: [],
+            context: new ExecutionContext($publisher, 'corr-1'),
+        ));
+        self::assertSame(['published' => true], $result->data);
+
+        $draftAgent = new AuthenticatedActor(
+            id: 'tok-draft',
+            type: ActorType::Agent,
+            scopes: ['entity.content.article.create_draft'],
+            onBehalfOf: 'usr-pub',
+        );
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'article.publish',
+                input: [],
+                context: new ExecutionContext($draftAgent, 'corr-2'),
+            ));
+            self::fail('Expected OperationBus to deny agent without publish scope.');
+        } catch (AuthorizationException) {
+            $records = $audit->all();
+            self::assertCount(2, $records);
+            self::assertFalse($records[1]->success);
+            self::assertSame('tok-draft', $records[1]->actorId);
+            self::assertSame(ActorType::Agent, $records[1]->actorType);
+        }
+    }
+}

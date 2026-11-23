@@ -1,0 +1,338 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\User\Tests\Http;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Route;
+use PhrameCms\Routing\RouteCollection;
+use PhrameCms\Routing\Router;
+use PhrameCms\User\Http\BearerAuthMiddleware;
+use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Tests\Support\FixedClock;
+use PhrameCms\User\Tests\Support\SpyRequestHandler;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+final class BearerAuthMiddlewareTest extends TestCase
+{
+    private Psr17Factory $psr17;
+    private FixedClock $clock;
+    private AgentTokenManager $tokenManager;
+    private BearerAuthMiddleware $middleware;
+
+    protected function setUp(): void
+    {
+        $this->psr17 = new Psr17Factory();
+        $connection = new InMemoryConnection();
+        (new UserSchemaInstaller($connection))->install();
+        $tokens = new DatabaseAgentTokenRepository($connection);
+        $this->clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $this->tokenManager = new AgentTokenManager($tokens, $this->clock);
+        $this->middleware = new BearerAuthMiddleware(
+            authenticator: $this->tokenManager,
+            responseFactory: $this->psr17,
+            streamFactory: $this->psr17,
+        );
+    }
+
+    public function testValidBearerTokenAttachesAuthenticatedActorAndSessionId(): void
+    {
+        $psr17 = $this->psr17;
+        $issued = $this->tokenManager->issue(
+            name: 'api-agent',
+            scopes: ['entity.content.article.create_draft'],
+            onBehalfOf: 'usr-42',
+            id: 'tok-api-1',
+        );
+
+        $handler = $this->createSpyHandler();
+
+        $request = $psr17->createServerRequest('POST', '/api/articles')
+            ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken)
+            ->withHeader('X-Session-Id', 'sess-http-99')
+            ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, new Route(
+                name: 'articles.create',
+                methods: ['POST'],
+                path: '/api/articles',
+                handler: static fn(ServerRequestInterface $r): ResponseInterface => $psr17->createResponse(200),
+            ));
+
+        $response = $this->middleware->process($request, $handler);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertTrue($handler->called);
+        self::assertInstanceOf(AuthenticatedActor::class, $handler->capturedActor);
+        self::assertSame('tok-api-1', $handler->capturedActor->id());
+        self::assertSame(ActorType::Agent, $handler->capturedActor->type());
+        self::assertSame(['entity.content.article.create_draft'], $handler->capturedActor->scopes());
+        self::assertSame('usr-42', $handler->capturedActor->onBehalfOf());
+        self::assertSame('sess-http-99', $handler->capturedActor->sessionId());
+
+        // Case-insensitive Bearer scheme with blank X-Session-Id yields null sessionId
+        $secondHandler = $this->createSpyHandler();
+        $secondRequest = $psr17->createServerRequest('GET', '/api/articles')
+            ->withHeader('Authorization', 'bearer ' . $issued->plaintextToken)
+            ->withHeader('X-Session-Id', '   ');
+
+        $secondResponse = $this->middleware->process($secondRequest, $secondHandler);
+        self::assertSame(200, $secondResponse->getStatusCode());
+        self::assertInstanceOf(AuthenticatedActor::class, $secondHandler->capturedActor);
+        self::assertNull($secondHandler->capturedActor->sessionId());
+
+        // Empty URI path omits RFC 9457 instance field
+        $emptyPathHandler = $this->createSpyHandler();
+        $emptyPathResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', ''),
+            $emptyPathHandler,
+        );
+        self::assertFalse($emptyPathHandler->called);
+        self::assertSame(401, $emptyPathResponse->getStatusCode());
+        $emptyPathJson = json_decode((string) $emptyPathResponse->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($emptyPathJson);
+        self::assertArrayNotHasKey('instance', $emptyPathJson);
+    }
+
+    public function testMissingTokenReturns401Rfc9457OnProtectedRoutes(): void
+    {
+        $psr17 = $this->psr17;
+        $okHandler = static fn(): ResponseInterface => $psr17->createResponse(200);
+
+        foreach ([
+            $psr17->createServerRequest('GET', '/api/articles'),
+            $psr17->createServerRequest('GET', '/api/articles')->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route('articles.list', ['GET'], '/api/articles', $okHandler, meta: []),
+            ),
+            $psr17->createServerRequest('GET', '/api/articles')->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route('articles.list', ['GET'], '/api/articles', $okHandler, meta: ['public' => false]),
+            ),
+            $psr17->createServerRequest('GET', '/api/articles')->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route('articles.list', ['GET'], '/api/articles', $okHandler, meta: ['public' => 'true']),
+            ),
+        ] as $request) {
+            $handler = $this->createSpyHandler();
+            $response = $this->middleware->process($request, $handler);
+
+            self::assertFalse($handler->called);
+            $this->assertUnauthorizedProblemResponse($response, '/api/articles');
+        }
+    }
+
+    public function testPublicRouteOptInAllowsMissingCredentialsAndStripsSpoofedActor(): void
+    {
+        $psr17 = $this->psr17;
+        $spoofedActor = new AuthenticatedActor('spoof', ActorType::Human);
+
+        // Route object with meta['public'] === true
+        $handler = $this->createSpyHandler();
+        $request = $psr17->createServerRequest('GET', '/health')
+            ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route(
+                    'health',
+                    ['GET'],
+                    '/health',
+                    static fn(): ResponseInterface => $psr17->createResponse(200),
+                    meta: ['public' => true],
+                ),
+            );
+
+        $response = $this->middleware->process($request, $handler);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertTrue($handler->called);
+        self::assertNull($handler->capturedActor);
+
+        // Array-based route metadata fallback
+        $arrayHandler = $this->createSpyHandler();
+        $arrayRouteRequest = $psr17->createServerRequest('GET', '/health')
+            ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, ['meta' => ['public' => true]]);
+
+        $arrayResponse = $this->middleware->process($arrayRouteRequest, $arrayHandler);
+        self::assertSame(200, $arrayResponse->getStatusCode());
+        self::assertTrue($arrayHandler->called);
+        self::assertNull($arrayHandler->capturedActor);
+    }
+
+    public function testExpiredRevokedUnknownAndMalformedTokensReturn401WithoutLeakingDetails(): void
+    {
+        $psr17 = $this->psr17;
+        $issued = $this->tokenManager->issue(
+            name: 'ephemeral-bot',
+            scopes: ['config.read'],
+            expiresAt: new DateTimeImmutable('2026-11-23T13:00:00+00:00', new DateTimeZone('UTC')),
+            id: 'tok-ephemeral',
+        );
+        $revoked = $this->tokenManager->issue('revoked-bot', ['config.read'], id: 'tok-revoked');
+        $this->tokenManager->revoke('tok-revoked');
+
+        // Unknown token
+        $unknownHandler = $this->createSpyHandler();
+        $unknownToken = 'phm_agent_' . str_repeat('0', 64);
+        $unknownResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '/api/config')->withHeader('Authorization', 'Bearer ' . $unknownToken),
+            $unknownHandler,
+        );
+        self::assertFalse($unknownHandler->called);
+        $unknownBody = $this->assertUnauthorizedProblemResponse($unknownResponse, '/api/config', $unknownToken);
+
+        // Expired token
+        $expiredHandler = $this->createSpyHandler();
+        $this->clock->setNow(new DateTimeImmutable('2026-11-23T13:00:00+00:00', new DateTimeZone('UTC')));
+        $expiredResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '/api/config')->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken),
+            $expiredHandler,
+        );
+        self::assertFalse($expiredHandler->called);
+        $expiredBody = $this->assertUnauthorizedProblemResponse($expiredResponse, '/api/config', $issued->plaintextToken);
+
+        // Revoked token
+        $revokedHandler = $this->createSpyHandler();
+        $revokedResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '/api/config')->withHeader('Authorization', 'Bearer ' . $revoked->plaintextToken),
+            $revokedHandler,
+        );
+        self::assertFalse($revokedHandler->called);
+        $revokedBody = $this->assertUnauthorizedProblemResponse($revokedResponse, '/api/config', $revoked->plaintextToken);
+
+        // Never leaks whether token existed vs wrong hash vs expired vs revoked
+        self::assertSame($unknownBody, $expiredBody);
+        self::assertSame($unknownBody, $revokedBody);
+
+        // Even on a public route, explicit invalid credentials must return 401
+        $publicBadHandler = $this->createSpyHandler();
+        $publicWithBadToken = $psr17->createServerRequest('GET', '/health')
+            ->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route(
+                    'health',
+                    ['GET'],
+                    '/health',
+                    static fn(): ResponseInterface => $psr17->createResponse(200),
+                    meta: ['public' => true],
+                ),
+            )
+            ->withHeader('Authorization', 'Bearer ' . $revoked->plaintextToken);
+        $publicBadResponse = $this->middleware->process($publicWithBadToken, $publicBadHandler);
+        self::assertFalse($publicBadHandler->called);
+        $this->assertUnauthorizedProblemResponse($publicBadResponse, '/health', $revoked->plaintextToken);
+
+        // Malformed headers
+        foreach ([
+            ['Basic dXNlcjpwYXNz'],
+            ['Bearer'],
+            ['Bearer   '],
+            ['Bearer token with spaces'],
+            [''],
+            ['Bearer one', 'Bearer two'],
+        ] as $headerValues) {
+            $malformedHandler = $this->createSpyHandler();
+            $request = $psr17->createServerRequest('GET', '/api/config');
+            foreach ($headerValues as $value) {
+                $request = $request->withAddedHeader('Authorization', $value);
+            }
+
+            $response = $this->middleware->process($request, $malformedHandler);
+            self::assertFalse($malformedHandler->called);
+            $this->assertUnauthorizedProblemResponse($response, '/api/config');
+        }
+    }
+
+    public function testEndToEndIntegrationWithRoutingHttpKernel(): void
+    {
+        $psr17 = $this->psr17;
+        $issued = $this->tokenManager->issue('kernel-bot', ['entity.read'], id: 'tok-kernel');
+
+        $routes = new RouteCollection([
+            new Route(
+                name: 'health',
+                methods: ['GET'],
+                path: '/health',
+                handler: static fn(): ResponseInterface => $psr17->createResponse(200)
+                    ->withBody($psr17->createStream('ok')),
+                meta: ['public' => true],
+            ),
+            new Route(
+                name: 'whoami',
+                methods: ['GET'],
+                path: '/api/whoami',
+                handler: static function (ServerRequestInterface $request) use ($psr17): ResponseInterface {
+                    $actor = $request->getAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE);
+                    self::assertInstanceOf(AuthenticatedActor::class, $actor);
+
+                    return $psr17->createResponse(200)
+                        ->withBody($psr17->createStream($actor->id()));
+                },
+            ),
+        ]);
+
+        $kernel = new HttpKernel(
+            router: new Router($routes),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$this->middleware],
+        );
+
+        $publicRes = $kernel->handle($psr17->createServerRequest('GET', '/health'));
+        self::assertSame(200, $publicRes->getStatusCode());
+        self::assertSame('ok', (string) $publicRes->getBody());
+
+        $unauthRes = $kernel->handle($psr17->createServerRequest('GET', '/api/whoami'));
+        $this->assertUnauthorizedProblemResponse($unauthRes, '/api/whoami');
+
+        $authRes = $kernel->handle(
+            $psr17->createServerRequest('GET', '/api/whoami')
+                ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken),
+        );
+        self::assertSame(200, $authRes->getStatusCode());
+        self::assertSame('tok-kernel', (string) $authRes->getBody());
+    }
+
+    private function createSpyHandler(): SpyRequestHandler
+    {
+        return new SpyRequestHandler($this->psr17);
+    }
+
+    private function assertUnauthorizedProblemResponse(
+        ResponseInterface $response,
+        string $expectedInstance,
+        ?string $forbiddenSecret = null,
+    ): string {
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('Bearer', $response->getHeaderLine('WWW-Authenticate'));
+
+        $rawBody = (string) $response->getBody();
+        if ($forbiddenSecret !== null) {
+            self::assertStringNotContainsString($forbiddenSecret, $rawBody);
+            foreach ($response->getHeaders() as $values) {
+                foreach ($values as $value) {
+                    self::assertStringNotContainsString($forbiddenSecret, $value);
+                }
+            }
+        }
+
+        $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertSame(BearerAuthMiddleware::UNAUTHORIZED_TYPE, $decoded['type'] ?? null);
+        self::assertSame('Unauthorized', $decoded['title'] ?? null);
+        self::assertSame(401, $decoded['status'] ?? null);
+        self::assertIsString($decoded['detail'] ?? null);
+        self::assertSame($expectedInstance, $decoded['instance'] ?? null);
+
+        return $rawBody;
+    }
+}

@@ -20,7 +20,11 @@
     "require": {
         "php": "^8.5",
         "phramecms/core": "dev-main",
-        "phramecms/database": "dev-main"
+        "phramecms/database": "dev-main",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^2.0",
+        "psr/http-server-handler": "^1.0",
+        "psr/http-server-middleware": "^1.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
