@@ -15,7 +15,7 @@
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
-- PSR-4 namespace: `Phrame\User\` -> `src/`, tests: `Phrame\User\Tests\` -> `tests/`.
+- PSR-4 namespace: `PhrameCms\User\` -> `src/`, tests: `PhrameCms\User\Tests\` -> `tests/`.
 - Hash agent tokens with a strong cryptographic hash (`hash('sha256', ...)` with high-entropy random tokens) and compare using `hash_equals()`.
 - Enforce deny-by-default authorization in `PolicyEnforcerInterface`.
 

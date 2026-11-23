@@ -1,0 +1,65 @@
+{
+    "name": "phramecms/user",
+    "description": "Identity, RBAC/ABAC authorization, first-class AI Agent credentials, and persistent immutable audit logging module for PhrameCMS.",
+    "type": "library",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://git.itsup.dk/PhrameCMS/core.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://git.itsup.dk/PhrameCMS/database.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://git.itsup.dk/PhrameCMS/routing.git"
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "phramecms/core": "dev-main",
+        "phramecms/database": "dev-main"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "infection/infection": "^0.35.12",
+        "phramecms/routing": "dev-main",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^13.0",
+        "spaze/phpstan-disallowed-calls": "^4.15"
+    },
+    "suggest": {
+        "phramecms/routing": "Enables HTTP BearerAuthMiddleware integration"
+    },
+    "autoload": {
+        "psr-4": {
+            "PhrameCms\\User\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "PhrameCms\\User\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "infection/extension-installer": true
+        },
+        "sort-packages": true
+    },
+    "scripts": {
+        "lint": "find src tests -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l",
+        "stan": "phpstan analyse --memory-limit=512M",
+        "cs:check": "php-cs-fixer fix --dry-run --diff",
+        "cs:fix": "php-cs-fixer fix",
+        "test": "phpunit",
+        "check": [
+            "@lint",
+            "@stan",
+            "@cs:check",
+            "@test"
+        ]
+    }
+}
