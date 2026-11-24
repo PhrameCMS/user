@@ -32,17 +32,22 @@ use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\SessionAuthenticatorInterface;
+use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Http\BearerAuthMiddleware;
+use PhrameCms\User\Http\SessionAuthMiddleware;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\AuthenticatedActor;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
+use PhrameCms\User\Security\SessionManager;
 use PhrameCms\User\Tests\Support\FixedClock;
 use PhrameCms\User\UserModule;
 use PHPUnit\Framework\Assert;
@@ -83,7 +88,9 @@ final class UserModuleTest extends TestCase
         self::assertInstanceOf(DatabaseUserRepository::class, $container->get(UserRepositoryInterface::class));
         self::assertInstanceOf(DatabaseRoleRepository::class, $container->get(RoleRepositoryInterface::class));
         self::assertInstanceOf(DatabaseAgentTokenRepository::class, $container->get(AgentTokenRepositoryInterface::class));
+        self::assertInstanceOf(DatabaseSessionRepository::class, $container->get(SessionRepositoryInterface::class));
         self::assertInstanceOf(AgentTokenManager::class, $container->get(TokenAuthenticatorInterface::class));
+        self::assertInstanceOf(SessionManager::class, $container->get(SessionAuthenticatorInterface::class));
 
         foreach ([
             UserSchemaInstaller::TABLE_USERS,
@@ -91,6 +98,7 @@ final class UserModuleTest extends TestCase
             UserSchemaInstaller::TABLE_USER_ROLES,
             UserSchemaInstaller::TABLE_AGENT_TOKENS,
             UserSchemaInstaller::TABLE_AUDIT_LOG,
+            UserSchemaInstaller::TABLE_SESSIONS,
         ] as $table) {
             self::assertTrue($connection->schema()->hasTable($table));
         }
@@ -222,6 +230,8 @@ final class UserModuleTest extends TestCase
         $container = $kernel->container();
         self::assertTrue($container->has(BearerAuthMiddleware::class));
         self::assertInstanceOf(BearerAuthMiddleware::class, $container->get(BearerAuthMiddleware::class));
+        self::assertTrue($container->has(SessionAuthMiddleware::class));
+        self::assertInstanceOf(SessionAuthMiddleware::class, $container->get(SessionAuthMiddleware::class));
 
         $httpKernel = $container->get(HttpKernel::class);
         self::assertInstanceOf(HttpKernel::class, $httpKernel);

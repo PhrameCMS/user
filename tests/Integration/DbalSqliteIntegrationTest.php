@@ -17,9 +17,11 @@ use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\SessionManager;
 use PhrameCms\User\Tests\Support\FixedClock;
 use PHPUnit\Framework\TestCase;
 
@@ -106,5 +108,68 @@ final class DbalSqliteIntegrationTest extends TestCase
         self::assertCount(1, $recent);
         self::assertSame('[REDACTED]', $recent[0]->metadata['token']);
         self::assertSame('ok', $recent[0]->metadata['note']);
+    }
+
+    public function testEndToEndSessionAuthSchemaAndRoundTripOnSqlite(): void
+    {
+        // Idempotent second install on SQLite must succeed cleanly
+        (new UserSchemaInstaller($this->connection))->install();
+        self::assertTrue($this->connection->schema()->hasTable(UserSchemaInstaller::TABLE_SESSIONS));
+
+        $users = new DatabaseUserRepository($this->connection);
+        $roles = new DatabaseRoleRepository($this->connection);
+        $sessions = new DatabaseSessionRepository($this->connection);
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-24T12:00:00+00:00', new DateTimeZone('UTC')));
+        $manager = new SessionManager($sessions, $users, $clock);
+
+        $roles->save(new Role('role-admin', 'admin', 'Admin', ['*']));
+        $now = $clock->now();
+        $users->save(new User(
+            id: 'usr-sqlite',
+            username: 'sqlite_admin',
+            email: 'sqlite_admin@example.com',
+            active: true,
+            roleIds: ['role-admin'],
+            createdAt: $now,
+            updatedAt: $now,
+            passwordHash: $users->hashPassword('sqlite-session-secret'),
+        ));
+
+        $issued = $manager->loginWithPassword('sqlite_admin', 'sqlite-session-secret', ttlSeconds: 1800);
+        self::assertSame(hash('sha256', $issued->plaintextToken), $issued->session->tokenHash());
+
+        $clock->setNow($now->modify('+5 minutes'));
+        $authenticated = $manager->authenticate($issued->plaintextToken);
+        self::assertSame('usr-sqlite', $authenticated->actor->id());
+        self::assertSame(ActorType::Human, $authenticated->actor->type());
+        self::assertSame(['role-admin'], $authenticated->actor->roleIds());
+        self::assertSame($issued->session->id, $authenticated->actor->sessionId());
+        self::assertTrue($manager->verifyCsrf($authenticated->session, $issued->session->csrfToken));
+        self::assertFalse($manager->verifyCsrf($authenticated->session, 'bad-csrf'));
+
+        $reloaded = $sessions->findById($issued->session->id);
+        self::assertNotNull($reloaded);
+        self::assertNotNull($reloaded->lastSeenAt);
+        self::assertSame($now->modify('+5 minutes')->getTimestamp(), $reloaded->lastSeenAt->getTimestamp());
+
+        // Second session for revokeAllForUser + purgeExpired verification
+        $second = $manager->loginWithPassword('sqlite_admin', 'sqlite-session-secret', ttlSeconds: 3600);
+        $manager->logout($issued->plaintextToken);
+
+        $revokedCaught = false;
+        try {
+            $manager->authenticate($issued->plaintextToken);
+        } catch (TokenRevokedException) {
+            $revokedCaught = true;
+        }
+        self::assertTrue($revokedCaught);
+
+        $sessions->revokeAllForUser('usr-sqlite', $now->modify('+6 minutes'));
+        self::assertNotNull($sessions->findById($second->session->id)?->revokedAt);
+
+        $purged = $sessions->purgeExpired($now->modify('+1800 seconds'));
+        self::assertSame(1, $purged);
+        self::assertNull($sessions->findById($issued->session->id));
+        self::assertNotNull($sessions->findById($second->session->id));
     }
 }

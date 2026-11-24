@@ -168,6 +168,64 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertNull($arrayHandler->capturedActor);
     }
 
+    public function testSessionAuthRoutePassesThroughWithoutAttachingActorWhileNonSessionRoutesRequireBearer(): void
+    {
+        $psr17 = $this->psr17;
+        $spoofedActor = new AuthenticatedActor('spoof', ActorType::Human);
+
+        // Route object with meta['auth'] === 'session' delegates without 401 and strips spoofed actor
+        $sessionHandler = $this->createSpyHandler();
+        $sessionRequest = $psr17->createServerRequest('GET', '/admin/dashboard')
+            ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route(
+                    'admin.dashboard',
+                    ['GET'],
+                    '/admin/dashboard',
+                    static fn(): ResponseInterface => $psr17->createResponse(200),
+                    meta: ['auth' => 'session'],
+                ),
+            );
+
+        $sessionResponse = $this->middleware->process($sessionRequest, $sessionHandler);
+        self::assertSame(200, $sessionResponse->getStatusCode());
+        self::assertTrue($sessionHandler->called);
+        self::assertNull($sessionHandler->capturedActor);
+
+        // Array-based route metadata fallback for meta['auth'] === 'session'
+        $arraySessionHandler = $this->createSpyHandler();
+        $arraySessionResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '/admin/users')
+                ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, ['meta' => ['auth' => 'session']]),
+            $arraySessionHandler,
+        );
+        self::assertSame(200, $arraySessionResponse->getStatusCode());
+        self::assertTrue($arraySessionHandler->called);
+        self::assertNull($arraySessionHandler->capturedActor);
+
+        // Non-session routes (/api/v1/*, /mcp, or non-matching meta['auth']) still strictly return 401
+        foreach ([
+            $psr17->createServerRequest('GET', '/api/v1/nodes')->withCookieParams(['phrame_session' => 'cookie-val']),
+            $psr17->createServerRequest('POST', '/mcp')->withCookieParams(['phrame_session' => 'cookie-val']),
+            $psr17->createServerRequest('GET', '/api/v1/nodes')->withAttribute(
+                BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                new Route(
+                    'api.nodes',
+                    ['GET'],
+                    '/api/v1/nodes',
+                    static fn(): ResponseInterface => $psr17->createResponse(200),
+                    meta: ['auth' => 'bearer'],
+                ),
+            ),
+        ] as $protectedRequest) {
+            $protectedHandler = $this->createSpyHandler();
+            $protectedResponse = $this->middleware->process($protectedRequest, $protectedHandler);
+            self::assertFalse($protectedHandler->called);
+            $this->assertUnauthorizedProblemResponse($protectedResponse, $protectedRequest->getUri()->getPath());
+        }
+    }
+
     public function testExpiredRevokedUnknownAndMalformedTokensReturn401WithoutLeakingDetails(): void
     {
         $psr17 = $this->psr17;

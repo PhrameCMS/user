@@ -16,10 +16,13 @@ use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\SessionAuthenticatorInterface;
+use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Http\BearerAuthMiddleware;
+use PhrameCms\User\Http\SessionAuthMiddleware;
 use PhrameCms\User\Operation\AgentTokenCreateOperation;
 use PhrameCms\User\Operation\AgentTokenListOperation;
 use PhrameCms\User\Operation\AgentTokenRevokeOperation;
@@ -31,10 +34,12 @@ use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
+use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
+use PhrameCms\User\Security\SessionManager;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -95,6 +100,14 @@ final readonly class UserModule implements ModuleInterface
         $builder->alias(AgentTokenRepositoryInterface::class, DatabaseAgentTokenRepository::class);
 
         $builder->singleton(
+            DatabaseSessionRepository::class,
+            static fn(ContainerInterface $container): DatabaseSessionRepository => new DatabaseSessionRepository(
+                self::resolveTypedService($container, ConnectionInterface::class),
+            ),
+        );
+        $builder->alias(SessionRepositoryInterface::class, DatabaseSessionRepository::class);
+
+        $builder->singleton(
             DatabaseAuditLogger::class,
             static fn(ContainerInterface $container): DatabaseAuditLogger => new DatabaseAuditLogger(
                 self::resolveTypedService($container, ConnectionInterface::class),
@@ -121,6 +134,16 @@ final readonly class UserModule implements ModuleInterface
         );
         $builder->alias(TokenAuthenticatorInterface::class, AgentTokenManager::class);
 
+        $builder->singleton(
+            SessionManager::class,
+            static fn(ContainerInterface $container): SessionManager => new SessionManager(
+                sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                clock: self::resolveTypedService($container, ClockInterface::class),
+            ),
+        );
+        $builder->alias(SessionAuthenticatorInterface::class, SessionManager::class);
+
         if (class_exists(HttpKernel::class)) {
             $builder->singleton(
                 BearerAuthMiddleware::class,
@@ -131,6 +154,15 @@ final readonly class UserModule implements ModuleInterface
                 ),
             );
             $builder->tag(BearerAuthMiddleware::class, HttpKernel::MIDDLEWARE_TAG, priority: 100);
+
+            $builder->singleton(
+                SessionAuthMiddleware::class,
+                static fn(ContainerInterface $container): SessionAuthMiddleware => new SessionAuthMiddleware(
+                    authenticator: self::resolveTypedService($container, SessionAuthenticatorInterface::class),
+                    responseFactory: self::resolveTypedService($container, ResponseFactoryInterface::class),
+                    streamFactory: self::resolveTypedService($container, StreamFactoryInterface::class),
+                ),
+            );
         }
 
         $builder->singleton(

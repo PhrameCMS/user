@@ -31,6 +31,11 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $request = $request->withoutAttribute(self::ACTOR_ATTRIBUTE);
+
+        if (self::isSessionAuthRoute($request)) {
+            return $handler->handle($request);
+        }
+
         $authorizationHeaders = $request->getHeader('Authorization');
 
         if ($authorizationHeaders === []) {
@@ -74,20 +79,37 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
 
     private static function isPublicRoute(ServerRequestInterface $request): bool
     {
+        $meta = self::extractRouteMeta($request);
+
+        return ($meta['public'] ?? null) === true;
+    }
+
+    private static function isSessionAuthRoute(ServerRequestInterface $request): bool
+    {
+        $meta = self::extractRouteMeta($request);
+
+        return ($meta['auth'] ?? null) === 'session';
+    }
+
+    /**
+     * @return array<mixed>
+     */
+    private static function extractRouteMeta(ServerRequestInterface $request): array
+    {
         $route = $request->getAttribute(self::ROUTE_ATTRIBUTE);
 
         if ($route instanceof Route) {
-            return ($route->meta['public'] ?? null) === true;
+            return $route->meta;
         }
 
         if (is_array($route)) {
             $meta = $route['meta'] ?? null;
             if (is_array($meta)) {
-                return ($meta['public'] ?? null) === true;
+                return $meta;
             }
         }
 
-        return false;
+        return [];
     }
 
     private function unauthorizedResponse(ServerRequestInterface $request, string $detail): ResponseInterface

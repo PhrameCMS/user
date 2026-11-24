@@ -17,6 +17,7 @@ final class UserSchemaInstaller
     public const string TABLE_USER_ROLES = 'phrame_user_roles';
     public const string TABLE_AGENT_TOKENS = 'phrame_agent_tokens';
     public const string TABLE_AUDIT_LOG = 'phrame_audit_log';
+    public const string TABLE_SESSIONS = 'phrame_sessions';
 
     private readonly SchemaBuilderInterface $schema;
 
@@ -28,7 +29,7 @@ final class UserSchemaInstaller
     }
 
     /**
-     * Idempotently installs all user, role, agent token, and audit log tables.
+     * Idempotently installs all user, role, agent token, session, and audit log tables.
      *
      * @throws SchemaException
      */
@@ -125,6 +126,31 @@ final class UserSchemaInstaller
                 $table->index(['occurred_at'], 'idx_phrame_audit_log_occurred_at');
                 $table->index(['actor_id'], 'idx_phrame_audit_log_actor_id');
                 $table->index(['operation'], 'idx_phrame_audit_log_operation');
+            });
+        }
+
+        if (!$this->schema->hasTable(self::TABLE_SESSIONS)) {
+            $this->schema->createTable(self::TABLE_SESSIONS, static function (TableBlueprint $table): void {
+                $table->column('id', ColumnType::String, length: 64);
+                $table->column('user_id', ColumnType::String, length: 64);
+                $table->column('token_hash', ColumnType::String, length: 64);
+                $table->column('csrf_token', ColumnType::String, length: 64);
+                $table->column('expires_at', ColumnType::DateTime);
+                $table->column('revoked_at', ColumnType::DateTime, nullable: true);
+                $table->column('last_seen_at', ColumnType::DateTime, nullable: true);
+                $table->column('created_at', ColumnType::DateTime);
+                $table->primaryKey('id');
+                $table->uniqueIndex(['token_hash'], 'uniq_phrame_sessions_token_hash');
+                $table->index(['user_id'], 'idx_phrame_sessions_user_id');
+                $table->index(['expires_at'], 'idx_phrame_sessions_expires_at');
+                $table->foreignKey(
+                    ['user_id'],
+                    self::TABLE_USERS,
+                    ['id'],
+                    'fk_phrame_sessions_user',
+                    'CASCADE',
+                    'CASCADE',
+                );
             });
         }
     }
