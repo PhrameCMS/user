@@ -16,6 +16,8 @@ use PhrameCms\Routing\HttpKernel;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
+use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
@@ -36,11 +38,13 @@ use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
+use PhrameCms\User\Repository\DatabaseOneTimeLoginTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
 use PhrameCms\User\Security\SessionManager;
 use Psr\Clock\ClockInterface;
@@ -112,6 +116,14 @@ final readonly class UserModule implements ModuleInterface
         $builder->alias(SessionRepositoryInterface::class, DatabaseSessionRepository::class);
 
         $builder->singleton(
+            DatabaseOneTimeLoginTokenRepository::class,
+            static fn(ContainerInterface $container): DatabaseOneTimeLoginTokenRepository => new DatabaseOneTimeLoginTokenRepository(
+                self::resolveTypedService($container, ConnectionInterface::class),
+            ),
+        );
+        $builder->alias(OneTimeLoginTokenRepositoryInterface::class, DatabaseOneTimeLoginTokenRepository::class);
+
+        $builder->singleton(
             DatabaseAuditLogger::class,
             static fn(ContainerInterface $container): DatabaseAuditLogger => new DatabaseAuditLogger(
                 self::resolveTypedService($container, ConnectionInterface::class),
@@ -147,6 +159,18 @@ final readonly class UserModule implements ModuleInterface
             ),
         );
         $builder->alias(SessionAuthenticatorInterface::class, SessionManager::class);
+
+        $builder->singleton(
+            OneTimeLoginManager::class,
+            static fn(ContainerInterface $container): OneTimeLoginManager => new OneTimeLoginManager(
+                tokens: self::resolveTypedService($container, OneTimeLoginTokenRepositoryInterface::class),
+                sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                clock: self::resolveTypedService($container, ClockInterface::class),
+                auditLogger: self::resolveTypedService($container, AuditLoggerInterface::class),
+            ),
+        );
+        $builder->alias(OneTimeLoginManagerInterface::class, OneTimeLoginManager::class);
 
         if (class_exists(HttpKernel::class)) {
             $builder->singleton(

@@ -20,6 +20,7 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
     public const string TABLE_AGENT_TOKENS = 'phrame_agent_tokens';
     public const string TABLE_AUDIT_LOG = 'phrame_audit_log';
     public const string TABLE_SESSIONS = 'phrame_sessions';
+    public const string TABLE_ONE_TIME_TOKENS = 'phrame_user_one_time_tokens';
 
     private readonly SchemaBuilderInterface $schema;
 
@@ -47,6 +48,7 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
             self::TABLE_AGENT_TOKENS,
             self::TABLE_AUDIT_LOG,
             self::TABLE_SESSIONS,
+            self::TABLE_ONE_TIME_TOKENS,
         ];
     }
 
@@ -184,6 +186,31 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
                     self::TABLE_USERS,
                     ['id'],
                     'fk_phrame_sessions_user',
+                    'CASCADE',
+                    'CASCADE',
+                );
+            });
+        }
+
+        if (!$this->schema->hasTable(self::TABLE_ONE_TIME_TOKENS)) {
+            $this->schema->createTable(self::TABLE_ONE_TIME_TOKENS, static function (TableBlueprint $table): void {
+                $table->column('id', ColumnType::String, length: 64);
+                $table->column('user_id', ColumnType::String, length: 64);
+                $table->column('token_hash', ColumnType::String, length: 64);
+                $table->column('purpose', ColumnType::String, length: 32);
+                $table->column('redirect_path', ColumnType::String, nullable: true, length: 255);
+                $table->column('expires_at', ColumnType::DateTime);
+                $table->column('consumed_at', ColumnType::DateTime, nullable: true);
+                $table->column('created_at', ColumnType::DateTime);
+                $table->primaryKey('id');
+                $table->uniqueIndex(['token_hash'], 'uniq_phrame_user_one_time_tokens_hash');
+                $table->index(['user_id'], 'idx_phrame_user_one_time_tokens_user_id');
+                $table->index(['expires_at'], 'idx_phrame_user_one_time_tokens_expires_at');
+                $table->foreignKey(
+                    ['user_id'],
+                    self::TABLE_USERS,
+                    ['id'],
+                    'fk_phrame_user_one_time_tokens_user',
                     'CASCADE',
                     'CASCADE',
                 );

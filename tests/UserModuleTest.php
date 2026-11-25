@@ -33,6 +33,8 @@ use PhrameCms\Routing\RoutingModule;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
+use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
@@ -44,11 +46,13 @@ use PhrameCms\User\Http\SessionAuthMiddleware;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
+use PhrameCms\User\Repository\DatabaseOneTimeLoginTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\AuthenticatedActor;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
 use PhrameCms\User\Security\SessionManager;
@@ -93,8 +97,10 @@ final class UserModuleTest extends TestCase
         self::assertInstanceOf(DatabaseRoleRepository::class, $container->get(RoleRepositoryInterface::class));
         self::assertInstanceOf(DatabaseAgentTokenRepository::class, $container->get(AgentTokenRepositoryInterface::class));
         self::assertInstanceOf(DatabaseSessionRepository::class, $container->get(SessionRepositoryInterface::class));
+        self::assertInstanceOf(DatabaseOneTimeLoginTokenRepository::class, $container->get(OneTimeLoginTokenRepositoryInterface::class));
         self::assertInstanceOf(AgentTokenManager::class, $container->get(TokenAuthenticatorInterface::class));
         self::assertInstanceOf(SessionManager::class, $container->get(SessionAuthenticatorInterface::class));
+        self::assertInstanceOf(OneTimeLoginManager::class, $container->get(OneTimeLoginManagerInterface::class));
 
         foreach ([
             UserSchemaInstaller::TABLE_USERS,
@@ -103,6 +109,7 @@ final class UserModuleTest extends TestCase
             UserSchemaInstaller::TABLE_AGENT_TOKENS,
             UserSchemaInstaller::TABLE_AUDIT_LOG,
             UserSchemaInstaller::TABLE_SESSIONS,
+            UserSchemaInstaller::TABLE_ONE_TIME_TOKENS,
         ] as $table) {
             self::assertTrue($connection->schema()->hasTable($table));
         }
@@ -485,6 +492,7 @@ final class UserModuleTest extends TestCase
             UserSchemaInstaller::TABLE_AGENT_TOKENS,
             UserSchemaInstaller::TABLE_AUDIT_LOG,
             UserSchemaInstaller::TABLE_SESSIONS,
+            UserSchemaInstaller::TABLE_ONE_TIME_TOKENS,
         ], $report1->tablesByInstaller[UserModule::NAME]);
         self::assertSame($report1->toArray(), $report2->toArray());
 

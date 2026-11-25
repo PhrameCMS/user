@@ -25,6 +25,7 @@ final class UserSchemaInstallerTest extends TestCase
             UserSchemaInstaller::TABLE_AGENT_TOKENS,
             UserSchemaInstaller::TABLE_AUDIT_LOG,
             UserSchemaInstaller::TABLE_SESSIONS,
+            UserSchemaInstaller::TABLE_ONE_TIME_TOKENS,
         ];
 
         self::assertInstanceOf(SchemaInstallerInterface::class, $installer);
@@ -39,6 +40,7 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_AGENT_TOKENS));
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_AUDIT_LOG));
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_SESSIONS));
+        self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS));
 
         $installer->install();
         self::assertTrue($installer->isInstalled());
@@ -53,6 +55,7 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_AGENT_TOKENS));
         self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_AUDIT_LOG));
         self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_SESSIONS));
+        self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS));
 
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_USERS, 'password_hash'));
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_AGENT_TOKENS, 'token_hash'));
@@ -67,6 +70,14 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'revoked_at'));
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'last_seen_at'));
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'created_at'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'id'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'user_id'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'token_hash'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'purpose'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'redirect_path'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'expires_at'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'consumed_at'));
+        self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'created_at'));
 
         // Missing any single table causes isInstalled() to return false until repaired by install().
         foreach ($expectedTables as $table) {
