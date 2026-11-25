@@ -9,6 +9,8 @@ use DateTimeZone;
 use PhrameCms\Core\Audit\InMemoryAuditLogger;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
@@ -333,5 +335,245 @@ final class RbacPolicyEnforcerTest extends TestCase
             self::assertSame('tok-draft', $records[1]->actorId);
             self::assertSame(ActorType::Agent, $records[1]->actorType);
         }
+    }
+
+    public function testImplementsOperationVisibilityEnforcerInterface(): void
+    {
+        self::assertInstanceOf(PolicyEnforcerInterface::class, $this->enforcer);
+        self::assertInstanceOf(OperationVisibilityEnforcerInterface::class, $this->enforcer);
+    }
+
+    #[DataProvider('discoveryPatternMatchingProvider')]
+    public function testMatchesDiscoveryPattern(string $granted, string $pattern, bool $expected): void
+    {
+        self::assertSame($expected, RbacPolicyEnforcer::matchesDiscoveryPattern($granted, $pattern));
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string, 2: bool}>
+     */
+    public static function discoveryPatternMatchingProvider(): iterable
+    {
+        // Exact concrete grants
+        yield 'exact literal match' => ['config.write', 'config.write', true];
+        yield 'exact literal mismatch' => ['config.read', 'config.write', false];
+        yield 'single-segment config matches config.*.read' => ['config.site.read', 'config.*.read', true];
+        yield 'two-segment config matches config.*.read' => ['config.admin.settings.read', 'config.*.read', true];
+        yield 'multi-segment config matches config.*.read' => ['config.a.b.c.read', 'config.*.read', true];
+        yield 'too-short config grant fails config.*.read' => ['config.read', 'config.*.read', false];
+        yield 'wrong trailing segment fails config.*.read' => ['config.admin.settings.write', 'config.*.read', false];
+        yield 'bundle create grant matches entity.*.*.create' => ['entity.content.article.create', 'entity.*.*.create', true];
+        yield 'bundle delete grant matches entity.*.*.delete' => ['entity.content.article.delete', 'entity.*.*.delete', true];
+        yield 'deep grant matches multi-star pattern' => ['entity.content.article.sub.delete', 'entity.*.*.delete', true];
+        yield 'too-short grant fails entity.*.*.read' => ['entity.content.read', 'entity.*.*.read', false];
+        yield 'backtracking across repeated literal succeeds' => ['a.b.c.b.d', 'a.*.b.d', true];
+        yield 'single-segment concrete grant matches bare star pattern' => ['a', '*', true];
+        yield 'single-segment concrete grant fails two-star pattern' => ['a', '*.*', false];
+        yield 'concrete grant fails trailing star pattern when too short' => ['a.b', 'a.b.*', false];
+
+        // Prefix wildcard grants (<prefix>.*)
+        yield 'config.* matches config.*.write' => ['config.*', 'config.*.write', true];
+        yield 'config.* matches config.write' => ['config.*', 'config.write', true];
+        yield 'config.admin.* matches config.*.write' => ['config.admin.*', 'config.*.write', true];
+        yield 'config.admin.* does not match config.write' => ['config.admin.*', 'config.write', false];
+        yield 'config.admin.* does not match bare config.admin' => ['config.admin.*', 'config.admin', false];
+        yield 'config.admin.* matches config.*' => ['config.admin.*', 'config.*', true];
+        yield 'config.admin.write.* does not match exact config.admin.write' => ['config.admin.write.*', 'config.admin.write', false];
+        yield 'entity.* matches entity.*.*.delete' => ['entity.*', 'entity.*.*.delete', true];
+        yield 'entity.content.* matches entity.*.*.delete' => ['entity.content.*', 'entity.*.*.delete', true];
+        yield 'entity.content.article.* matches entity.*.*.delete' => ['entity.content.article.*', 'entity.*.*.delete', true];
+        yield 'entity.content.article.delete.* matches entity.*.*.delete' => ['entity.content.article.delete.*', 'entity.*.*.delete', true];
+        yield 'entity.content.* does not match config.*.read' => ['entity.content.*', 'config.*.read', false];
+        yield 'entity.content.* respects dot boundaries' => ['entity.content.*', 'entity.content_type.*.read', false];
+        yield 'single-segment prefix wildcard matches bare star pattern' => ['a.*', '*', true];
+        yield 'single-segment prefix wildcard matches two-star pattern' => ['a.*', '*.*', true];
+        yield 'single-segment prefix wildcard does not match bare literal' => ['a.*', 'a', false];
+        yield 'longer prefix wildcard does not match shorter literal pattern' => ['a.b.c.*', 'a.b', false];
+
+        // Super-admin grant (*)
+        yield 'super-admin star matches literal pattern' => ['*', 'config.write', true];
+        yield 'super-admin star matches single-star pattern' => ['*', 'config.*.read', true];
+        yield 'super-admin star matches multi-star pattern' => ['*', 'entity.*.*.delete', true];
+        yield 'super-admin star matches bare star pattern' => ['*', '*', true];
+
+        // Invalid / malformed grants
+        yield 'empty grant is rejected' => ['', 'config.read', false];
+        yield 'whitespace grant is rejected' => ['   ', 'config.read', false];
+        yield 'whitespace in grant is rejected' => ['config. read', 'config.read', false];
+        yield 'empty segment in grant is rejected' => ['config..read', 'config.*.read', false];
+        yield 'leading dot in grant is rejected' => ['.config.read', 'config.read', false];
+        yield 'trailing dot in grant is rejected' => ['config.read.', 'config.read', false];
+        yield 'partial segment wildcard in grant is rejected' => ['config.art*', 'config.*.read', false];
+        yield 'middle wildcard in grant is rejected' => ['config.*.read', 'config.*.read', false];
+        yield 'leading dot wildcard grant is rejected' => ['.*', 'config.read', false];
+        yield 'empty segment before wildcard grant is rejected' => ['config..*', 'config.*.read', false];
+        yield 'nested wildcard grant is rejected' => ['config.*.*', 'config.*.read', false];
+
+        // Invalid / malformed patterns
+        yield 'empty pattern is rejected even for super-admin' => ['*', '', false];
+        yield 'whitespace pattern is rejected' => ['*', '   ', false];
+        yield 'empty segment in pattern is rejected' => ['*', 'config..read', false];
+        yield 'leading dot in pattern is rejected' => ['*', '.config.read', false];
+        yield 'trailing dot in pattern is rejected' => ['*', 'config.read.', false];
+        yield 'space around star in pattern is rejected' => ['*', 'config. *.read', false];
+        yield 'tab whitespace in pattern is rejected' => ['*', "config.\t.read", false];
+        yield 'partial segment wildcard suffix in pattern is rejected' => ['*', 'config.art*.read', false];
+        yield 'partial segment wildcard prefix in pattern is rejected' => ['*', 'config.*read', false];
+        yield 'double star segment in pattern is rejected' => ['*', 'config.**.read', false];
+        yield 'empty pattern rejected for concrete grant' => ['config.read', '', false];
+        yield 'malformed pattern rejected for concrete grant' => ['config.read', 'config..read', false];
+    }
+
+    public function testCanDiscoverForAgentActors(): void
+    {
+        $whoamiMeta = self::operationMetadata('auth.whoami', [], []);
+        $staticMeta = self::operationMetadata('user.list', ['user.read'], []);
+        $configSetMeta = self::operationMetadata('config.set', [], ['config.write', 'config.*.write']);
+        $entityDeleteMeta = self::operationMetadata('entity.delete', [], ['entity.*.*.delete']);
+        $combinedMeta = self::operationMetadata('entity.purge', ['entity.access'], ['entity.*.*.delete']);
+
+        // Zero-scope agent: sees open ops, hidden from static & dynamic ops
+        $zeroScopeAgent = new AuthenticatedActor('tok-zero', ActorType::Agent, scopes: []);
+        self::assertTrue($this->enforcer->canDiscover($zeroScopeAgent, $whoamiMeta));
+        self::assertFalse($this->enforcer->canDiscover($zeroScopeAgent, $staticMeta));
+        self::assertFalse($this->enforcer->canDiscover($zeroScopeAgent, $configSetMeta));
+        self::assertFalse($this->enforcer->canDiscover($zeroScopeAgent, $entityDeleteMeta));
+        self::assertFalse($this->enforcer->canDiscover($zeroScopeAgent, $combinedMeta));
+
+        // config.set visibility checks
+        $configReadOnlyAgent = new AuthenticatedActor('tok-cfg-ro', ActorType::Agent, scopes: ['config.read']);
+        self::assertFalse($this->enforcer->canDiscover($configReadOnlyAgent, $configSetMeta));
+
+        foreach ([
+            ['config.write'],
+            ['config.*'],
+            ['config.admin.settings.write'],
+            ['*'],
+            ['config.read', 'config.admin.settings.write'],
+        ] as $allowedScopes) {
+            $agent = new AuthenticatedActor('tok-cfg-rw', ActorType::Agent, scopes: $allowedScopes);
+            self::assertTrue($this->enforcer->canDiscover($agent, $configSetMeta));
+        }
+
+        // entity.delete visibility checks
+        $articleReadCreateAgent = new AuthenticatedActor(
+            id: 'tok-art-rc',
+            type: ActorType::Agent,
+            scopes: ['entity.content.article.read', 'entity.content.article.create'],
+        );
+        self::assertFalse($this->enforcer->canDiscover($articleReadCreateAgent, $entityDeleteMeta));
+
+        foreach ([
+            ['entity.content.article.delete'],
+            ['entity.content.*'],
+            ['entity.*'],
+            ['*'],
+        ] as $allowedScopes) {
+            $agent = new AuthenticatedActor('tok-art-del', ActorType::Agent, scopes: $allowedScopes);
+            self::assertTrue($this->enforcer->canDiscover($agent, $entityDeleteMeta));
+        }
+
+        // Combined requiredPermissions (AND) + discoveryPermissionPatterns (OR)
+        $onlyDynamicAgent = new AuthenticatedActor('tok-dyn-only', ActorType::Agent, scopes: ['entity.content.article.delete']);
+        $onlyStaticAgent = new AuthenticatedActor('tok-static-only', ActorType::Agent, scopes: ['entity.access']);
+        $bothAgent = new AuthenticatedActor('tok-both', ActorType::Agent, scopes: ['entity.access', 'entity.content.article.delete']);
+        self::assertFalse($this->enforcer->canDiscover($onlyDynamicAgent, $combinedMeta));
+        self::assertFalse($this->enforcer->canDiscover($onlyStaticAgent, $combinedMeta));
+        self::assertTrue($this->enforcer->canDiscover($bothAgent, $combinedMeta));
+
+        // Agent NEVER inherits human role permissions even with admin onBehalfOf and roleIds
+        $this->roles->save(new Role('role-superadmin', 'superadmin', 'Super Admin', ['*']));
+        $now = new DateTimeImmutable('2026-11-25T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User(
+            id: 'usr-admin',
+            username: 'rootadmin',
+            email: 'admin@example.com',
+            active: true,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+
+        $scopedAgentOnBehalfOfAdmin = new AuthenticatedActor(
+            id: 'tok-scoped-admin-obo',
+            type: ActorType::Agent,
+            scopes: ['config.read'],
+            onBehalfOf: 'usr-admin',
+            roleIds: ['role-superadmin'],
+        );
+        self::assertTrue($this->enforcer->canDiscover($scopedAgentOnBehalfOfAdmin, $whoamiMeta));
+        self::assertFalse($this->enforcer->canDiscover($scopedAgentOnBehalfOfAdmin, $staticMeta));
+        self::assertFalse($this->enforcer->canDiscover($scopedAgentOnBehalfOfAdmin, $configSetMeta));
+        self::assertFalse($this->enforcer->canDiscover($scopedAgentOnBehalfOfAdmin, $entityDeleteMeta));
+    }
+
+    public function testCanDiscoverForHumanActorsActiveAndInactive(): void
+    {
+        $whoamiMeta = self::operationMetadata('auth.whoami', [], []);
+        $userListMeta = self::operationMetadata('user.list', ['user.read'], []);
+        $configSetMeta = self::operationMetadata('config.set', [], ['config.write', 'config.*.write']);
+        $entityDeleteMeta = self::operationMetadata('entity.delete', [], ['entity.*.*.delete']);
+
+        $this->roles->save(new Role('role-config-editor', 'config_editor', 'Config Editor', ['config.admin.*']));
+        $this->roles->save(new Role('role-superadmin', 'superadmin', 'Super Admin', ['*']));
+
+        $now = new DateTimeImmutable('2026-11-25T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User('usr-active', 'alice', 'alice@example.com', true, ['role-config-editor'], $now, $now));
+        $this->users->save(new User('usr-inactive', 'bob', 'bob@example.com', false, ['role-superadmin'], $now, $now));
+
+        // Active human resolves role permissions from UserRepository plus explicit scopes
+        $activeHuman = new AuthenticatedActor(
+            id: 'usr-active',
+            type: ActorType::Human,
+            scopes: ['entity.content.article.delete'],
+        );
+        self::assertTrue($this->enforcer->canDiscover($activeHuman, $whoamiMeta));
+        self::assertFalse($this->enforcer->canDiscover($activeHuman, $userListMeta));
+        self::assertTrue($this->enforcer->canDiscover($activeHuman, $configSetMeta));
+        self::assertTrue($this->enforcer->canDiscover($activeHuman, $entityDeleteMeta));
+
+        // Active human with explicit roleIds and no matching grants is denied dynamic ops
+        $noGrantHuman = new AuthenticatedActor('usr-other', ActorType::Human, roleIds: ['role-config-editor']);
+        self::assertTrue($this->enforcer->canDiscover($noGrantHuman, $configSetMeta));
+        self::assertFalse($this->enforcer->canDiscover($noGrantHuman, $entityDeleteMeta));
+
+        // Inactive human is denied everything, even with super-admin role and even for open ops
+        $inactiveHuman = new AuthenticatedActor('usr-inactive', ActorType::Human, roleIds: ['role-superadmin']);
+        self::assertFalse($this->enforcer->canDiscover($inactiveHuman, $whoamiMeta));
+        self::assertFalse($this->enforcer->canDiscover($inactiveHuman, $userListMeta));
+        self::assertFalse($this->enforcer->canDiscover($inactiveHuman, $configSetMeta));
+        self::assertFalse($this->enforcer->canDiscover($inactiveHuman, $entityDeleteMeta));
+    }
+
+    public function testCanDiscoverForSystemActorIsDeniedAcrossAllOperations(): void
+    {
+        $whoamiMeta = self::operationMetadata('auth.whoami', [], []);
+        $staticMeta = self::operationMetadata('user.list', ['user.read'], []);
+        $dynamicMeta = self::operationMetadata('config.set', [], ['config.write', 'config.*.write']);
+
+        $systemActor = new AuthenticatedActor('system', ActorType::System, scopes: ['*']);
+
+        self::assertFalse($this->enforcer->canDiscover($systemActor, $whoamiMeta));
+        self::assertFalse($this->enforcer->canDiscover($systemActor, $staticMeta));
+        self::assertFalse($this->enforcer->canDiscover($systemActor, $dynamicMeta));
+    }
+
+    /**
+     * @param list<string> $requiredPermissions
+     * @param list<string> $discoveryPermissionPatterns
+     */
+    private static function operationMetadata(
+        string $name,
+        array $requiredPermissions,
+        array $discoveryPermissionPatterns,
+    ): OperationMetadata {
+        return new OperationMetadata(
+            name: $name,
+            description: 'Test operation ' . $name,
+            inputSchema: ['type' => 'object'],
+            outputSchema: ['type' => 'object'],
+            requiredPermissions: $requiredPermissions,
+            discoveryPermissionPatterns: $discoveryPermissionPatterns,
+        );
     }
 }
