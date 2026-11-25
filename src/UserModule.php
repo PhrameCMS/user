@@ -27,6 +27,7 @@ use PhrameCms\User\Operation\AgentTokenCreateOperation;
 use PhrameCms\User\Operation\AgentTokenListOperation;
 use PhrameCms\User\Operation\AgentTokenRevokeOperation;
 use PhrameCms\User\Operation\AuditListOperation;
+use PhrameCms\User\Operation\AuthWhoamiOperation;
 use PhrameCms\User\Operation\RoleCreateOperation;
 use PhrameCms\User\Operation\RoleListOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
@@ -240,6 +241,15 @@ final readonly class UserModule implements ModuleInterface
             AuditListOperation::class,
             static fn(ContainerInterface $container): AuditListOperation => new AuditListOperation(
                 self::resolveTypedService($container, AuditRepositoryInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
+            AuthWhoamiOperation::class,
+            static fn(ContainerInterface $container): AuthWhoamiOperation => new AuthWhoamiOperation(
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );

@@ -39,6 +39,8 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Http\BearerAuthMiddleware;
 use PhrameCms\User\Http\SessionAuthMiddleware;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
@@ -116,6 +118,7 @@ final class UserModuleTest extends TestCase
             'agent_token.create' => [['agent_token.write'], true, true],
             'agent_token.revoke' => [['agent_token.write'], true, true],
             'audit.list' => [['audit.read'], false, false],
+            'auth.whoami' => [[], false, false],
         ];
 
         self::assertCount(count($expectedOperations), $registry->all());
@@ -150,6 +153,31 @@ final class UserModuleTest extends TestCase
         self::assertSame('user.list', $records[0]->operation);
         self::assertSame('usr-guest', $records[0]->actorId);
         self::assertSame('corr-boot-deny', $records[0]->correlationId);
+
+        // Verify auth.whoami is wired with both RoleRepositoryInterface and UserRepositoryInterface
+        $roles = $container->get(RoleRepositoryInterface::class);
+        $users = $container->get(UserRepositoryInterface::class);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        self::assertInstanceOf(UserRepositoryInterface::class, $users);
+
+        $now = new DateTimeImmutable('2026-11-25T12:00:00+00:00', new DateTimeZone('UTC'));
+        $roles->save(new Role('role-reader', 'reader', 'Reader', ['user.read']));
+        $users->save(new User('usr-wired', 'wired', 'wired@example.com', true, ['role-reader'], $now, $now));
+
+        $whoamiResult = $bus->execute(new OperationRequest(
+            operation: 'auth.whoami',
+            input: [],
+            context: new ExecutionContext(new AuthenticatedActor('usr-wired', ActorType::Human, displayName: 'Wired User'), 'corr-boot-whoami'),
+        ));
+        self::assertSame([
+            'actor_id' => 'usr-wired',
+            'actor_type' => 'human',
+            'display_label' => 'Wired User',
+            'on_behalf_of' => null,
+            'scopes' => [],
+            'roles' => ['role-reader'],
+            'effective_permissions' => ['user.read'],
+        ], $whoamiResult->data);
     }
 
     public function testRoutingIntegrationRegistersAndTagsBearerAuthMiddlewareInHttpKernel(): void
