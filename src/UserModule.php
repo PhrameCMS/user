@@ -10,6 +10,7 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
@@ -75,6 +76,7 @@ final readonly class UserModule implements ModuleInterface
                 self::resolveTypedService($container, ConnectionInterface::class),
             ),
         );
+        $builder->tag(UserSchemaInstaller::class, SchemaInstallerInterface::SERVICE_TAG, priority: 100);
 
         $builder->singleton(
             DatabaseUserRepository::class,

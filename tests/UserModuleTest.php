@@ -21,8 +21,10 @@ use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Route;
@@ -374,5 +376,118 @@ final class UserModuleTest extends TestCase
             self::assertInstanceOf(UserException::class, $e->getPrevious());
             self::assertStringContainsString('must be an instance of', $e->getPrevious()->getMessage());
         }
+    }
+
+    public function testUserSchemaInstallerIsDiscoveredBySchemaInstallRunnerWithPriority100(): void
+    {
+        $connection = new InMemoryConnection();
+
+        $makeStubInstaller = static fn(string $name, string $table): SchemaInstallerInterface => new class ($name, $table) implements SchemaInstallerInterface {
+            private bool $installed = false;
+
+            public function __construct(
+                private readonly string $name,
+                private readonly string $table,
+            ) {}
+
+            public function name(): string
+            {
+                return $this->name;
+            }
+
+            public function tables(): array
+            {
+                return [$this->table];
+            }
+
+            public function isInstalled(): bool
+            {
+                return $this->installed;
+            }
+
+            public function install(): void
+            {
+                $this->installed = true;
+            }
+        };
+
+        $downstreamModule = new class ($makeStubInstaller) implements ModuleInterface {
+            /**
+             * @param callable(string, string): SchemaInstallerInterface $factory
+             */
+            public function __construct(private readonly mixed $factory) {}
+
+            public function name(): string
+            {
+                return 'test.downstream_schema';
+            }
+
+            public function dependencies(): array
+            {
+                return [UserModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $factory = $this->factory;
+
+                $builder->singleton(
+                    'test.installer.priority_101',
+                    static fn(): SchemaInstallerInterface => $factory('test.priority_101', 'test_p101'),
+                );
+                $builder->tag('test.installer.priority_101', SchemaInstallerInterface::SERVICE_TAG, priority: 101);
+
+                $builder->singleton(
+                    'test.installer.priority_100',
+                    static fn(): SchemaInstallerInterface => $factory('test.priority_100', 'test_p100'),
+                );
+                $builder->tag('test.installer.priority_100', SchemaInstallerInterface::SERVICE_TAG, priority: 100);
+
+                $builder->singleton(
+                    'test.installer.downstream',
+                    static fn(): SchemaInstallerInterface => $factory('test.downstream', 'test_downstream'),
+                );
+                $builder->tag('test.installer.downstream', SchemaInstallerInterface::SERVICE_TAG, priority: 0);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([
+            new DatabaseModule($connection),
+            new UserModule(autoInstallSchema: false),
+            $downstreamModule,
+        ]);
+        $kernel->boot();
+
+        $runner = $kernel->container()->get(SchemaInstallRunner::class);
+        self::assertInstanceOf(SchemaInstallRunner::class, $runner);
+
+        $statusBefore = $runner->status();
+        self::assertSame(
+            ['test.priority_101', UserModule::NAME, 'test.priority_100', 'test.downstream'],
+            array_keys($statusBefore),
+        );
+        self::assertFalse($statusBefore[UserModule::NAME]['installed']);
+
+        $report1 = $runner->installAll();
+        $report2 = $runner->installAll();
+
+        self::assertSame(
+            ['test.priority_101', UserModule::NAME, 'test.priority_100', 'test.downstream'],
+            $report1->installers,
+        );
+        self::assertSame([
+            UserSchemaInstaller::TABLE_USERS,
+            UserSchemaInstaller::TABLE_ROLES,
+            UserSchemaInstaller::TABLE_USER_ROLES,
+            UserSchemaInstaller::TABLE_AGENT_TOKENS,
+            UserSchemaInstaller::TABLE_AUDIT_LOG,
+            UserSchemaInstaller::TABLE_SESSIONS,
+        ], $report1->tablesByInstaller[UserModule::NAME]);
+        self::assertSame($report1->toArray(), $report2->toArray());
+
+        $statusAfter = $runner->status();
+        self::assertTrue($statusAfter[UserModule::NAME]['installed']);
     }
 }

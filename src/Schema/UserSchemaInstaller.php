@@ -6,11 +6,13 @@ namespace PhrameCms\User\Schema;
 
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Contract\SchemaBuilderInterface;
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\Exception\SchemaException;
 use PhrameCms\Database\Schema\ColumnType;
 use PhrameCms\Database\Schema\TableBlueprint;
+use PhrameCms\User\UserModule;
 
-final class UserSchemaInstaller
+final class UserSchemaInstaller implements SchemaInstallerInterface
 {
     public const string TABLE_USERS = 'phrame_users';
     public const string TABLE_ROLES = 'phrame_roles';
@@ -26,6 +28,40 @@ final class UserSchemaInstaller
         ?SchemaBuilderInterface $schema = null,
     ) {
         $this->schema = $schema ?? $connection->schema();
+    }
+
+    public function name(): string
+    {
+        return UserModule::NAME;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function tables(): array
+    {
+        return [
+            self::TABLE_USERS,
+            self::TABLE_ROLES,
+            self::TABLE_USER_ROLES,
+            self::TABLE_AGENT_TOKENS,
+            self::TABLE_AUDIT_LOG,
+            self::TABLE_SESSIONS,
+        ];
+    }
+
+    /**
+     * @throws SchemaException
+     */
+    public function isInstalled(): bool
+    {
+        foreach ($this->tables() as $table) {
+            if (!$this->schema->hasTable($table)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

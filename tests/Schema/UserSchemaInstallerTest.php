@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace PhrameCms\User\Tests\Schema;
 
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\UserModule;
 use PHPUnit\Framework\TestCase;
 
 final class UserSchemaInstallerTest extends TestCase
@@ -15,7 +18,21 @@ final class UserSchemaInstallerTest extends TestCase
         $connection = new InMemoryConnection();
         $installer = new UserSchemaInstaller($connection);
 
+        $expectedTables = [
+            UserSchemaInstaller::TABLE_USERS,
+            UserSchemaInstaller::TABLE_ROLES,
+            UserSchemaInstaller::TABLE_USER_ROLES,
+            UserSchemaInstaller::TABLE_AGENT_TOKENS,
+            UserSchemaInstaller::TABLE_AUDIT_LOG,
+            UserSchemaInstaller::TABLE_SESSIONS,
+        ];
+
+        self::assertInstanceOf(SchemaInstallerInterface::class, $installer);
+        self::assertSame(UserModule::NAME, $installer->name());
+        self::assertSame($expectedTables, $installer->tables());
+
         $schema = $connection->schema();
+        self::assertFalse($installer->isInstalled());
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_USERS));
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_ROLES));
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_USER_ROLES));
@@ -24,8 +41,11 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertFalse($schema->hasTable(UserSchemaInstaller::TABLE_SESSIONS));
 
         $installer->install();
+        self::assertTrue($installer->isInstalled());
+
         // Calling install() a second time must be idempotent.
         $installer->install();
+        self::assertTrue($installer->isInstalled());
 
         self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_USERS));
         self::assertTrue($schema->hasTable(UserSchemaInstaller::TABLE_ROLES));
@@ -47,5 +67,46 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'revoked_at'));
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'last_seen_at'));
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_SESSIONS, 'created_at'));
+
+        // Missing any single table causes isInstalled() to return false until repaired by install().
+        foreach ($expectedTables as $table) {
+            $schema->dropTableIfExists($table);
+            self::assertFalse($installer->isInstalled(), sprintf('Expected isInstalled() to be false when "%s" is missing.', $table));
+            $installer->install();
+            self::assertTrue($installer->isInstalled(), sprintf('Expected isInstalled() to be true after recreating "%s".', $table));
+        }
+    }
+
+    public function testIdempotentExecutionViaSchemaInstallRunner(): void
+    {
+        $connection = new InMemoryConnection();
+        $installer = new UserSchemaInstaller($connection);
+        $runner = new SchemaInstallRunner([$installer]);
+
+        $expectedTables = $installer->tables();
+
+        self::assertSame([
+            UserModule::NAME => [
+                'name' => UserModule::NAME,
+                'installed' => false,
+                'tables' => $expectedTables,
+            ],
+        ], $runner->status());
+
+        $firstReport = $runner->installAll();
+        $secondReport = $runner->installAll();
+
+        self::assertSame([UserModule::NAME], $firstReport->installers);
+        self::assertSame($expectedTables, $firstReport->tables);
+        self::assertSame([UserModule::NAME => $expectedTables], $firstReport->tablesByInstaller);
+        self::assertSame($firstReport->toArray(), $secondReport->toArray());
+
+        self::assertSame([
+            UserModule::NAME => [
+                'name' => UserModule::NAME,
+                'installed' => true,
+                'tables' => $expectedTables,
+            ],
+        ], $runner->status());
     }
 }
