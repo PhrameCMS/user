@@ -34,6 +34,7 @@ use PhrameCms\User\Operation\RoleListOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
 use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
+use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
@@ -191,6 +192,16 @@ final readonly class UserModule implements ModuleInterface
             static fn(ContainerInterface $container): UserAssignRoleOperation => new UserAssignRoleOperation(
                 users: self::resolveTypedService($container, UserRepositoryInterface::class),
                 roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
+            UserSetPasswordOperation::class,
+            static fn(ContainerInterface $container): UserSetPasswordOperation => new UserSetPasswordOperation(
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
+                clock: self::resolveTypedService($container, ClockInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );
