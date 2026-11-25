@@ -119,6 +119,8 @@ final class SessionManagerAndRepositoryTest extends TestCase
         self::assertSame($seenAt->getTimestamp(), $authenticated->session->lastSeenAt->getTimestamp());
 
         self::assertSame('usr-alice', $authenticated->actor->id());
+        self::assertSame('alice', $authenticated->actor->displayName());
+        self::assertSame('alice', $authenticated->actor->displayLabel());
         self::assertSame(ActorType::Human, $authenticated->actor->type());
         self::assertSame(['role-admin'], $authenticated->actor->roleIds());
         self::assertSame($issued->session->id, $authenticated->actor->sessionId());

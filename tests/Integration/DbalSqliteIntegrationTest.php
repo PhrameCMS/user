@@ -7,6 +7,7 @@ namespace PhrameCms\User\Tests\Integration;
 use DateTimeImmutable;
 use DateTimeZone;
 use PhrameCms\Core\Audit\AuditRecord;
+use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\DbalConnection;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
@@ -69,7 +70,10 @@ final class DbalSqliteIntegrationTest extends TestCase
 
         $issued = $manager->issue('sqlite-bot', ['entity.write'], 'usr-1', $now->modify('+1 hour'), 'tok-sqlite');
         $actor = $manager->authenticate($issued->plaintextToken, 'sess-sqlite');
+        self::assertInstanceOf(DisplayableInterface::class, $actor);
         self::assertSame('tok-sqlite', $actor->id());
+        self::assertSame('sqlite-bot', $actor->displayName());
+        self::assertSame('sqlite-bot', $actor->displayLabel());
         self::assertSame(ActorType::Agent, $actor->type());
 
         $clock->setNow($now->modify('+1 hour'));
@@ -140,7 +144,10 @@ final class DbalSqliteIntegrationTest extends TestCase
 
         $clock->setNow($now->modify('+5 minutes'));
         $authenticated = $manager->authenticate($issued->plaintextToken);
+        self::assertInstanceOf(DisplayableInterface::class, $authenticated->actor);
         self::assertSame('usr-sqlite', $authenticated->actor->id());
+        self::assertSame('sqlite_admin', $authenticated->actor->displayName());
+        self::assertSame('sqlite_admin', $authenticated->actor->displayLabel());
         self::assertSame(ActorType::Human, $authenticated->actor->type());
         self::assertSame(['role-admin'], $authenticated->actor->roleIds());
         self::assertSame($issued->session->id, $authenticated->actor->sessionId());

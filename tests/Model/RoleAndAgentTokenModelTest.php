@@ -6,6 +6,7 @@ namespace PhrameCms\User\Tests\Model;
 
 use DateTimeImmutable;
 use JsonSerializable;
+use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Model\IssuedAgentToken;
 use PhrameCms\User\Model\Role;
@@ -122,5 +123,45 @@ final class RoleAndAgentTokenModelTest extends TestCase
         self::assertSame($token, $issued->token);
         self::assertSame($plaintext, $issued->plaintextToken);
         self::assertStringNotContainsString($plaintext, json_encode($issued->token, JSON_THROW_ON_ERROR));
+    }
+
+    public function testRoleDisplayLabelPrefersLabelThenNameThenId(): void
+    {
+        $withLabel = new Role('role-1', 'editor', 'Content Editor');
+        self::assertInstanceOf(DisplayableInterface::class, $withLabel);
+        self::assertSame('Content Editor', $withLabel->displayLabel());
+
+        $withPaddedLabel = new Role('role-2', 'editor', '  Content Editor  ');
+        self::assertSame('Content Editor', $withPaddedLabel->displayLabel());
+
+        $emptyLabel = new Role('role-3', 'editor', '');
+        self::assertSame('editor', $emptyLabel->displayLabel());
+
+        $whitespaceLabel = new Role('role-4', '  editor  ', "  \t ");
+        self::assertSame('editor', $whitespaceLabel->displayLabel());
+
+        $emptyLabelAndName = new Role('role-5', '', '');
+        self::assertSame('role-5', $emptyLabelAndName->displayLabel());
+
+        $whitespaceLabelAndName = new Role('role-6', '   ', '   ');
+        self::assertSame('role-6', $whitespaceLabelAndName->displayLabel());
+    }
+
+    public function testAgentTokenDisplayLabelReturnsTrimmedNameOrFallsBackToId(): void
+    {
+        $createdAt = new DateTimeImmutable('2026-11-23T10:00:00+00:00');
+
+        $named = new AgentToken('tok-1', 'ci-content-bot', 'phm_agent_ab', [], null, null, null, null, $createdAt);
+        self::assertInstanceOf(DisplayableInterface::class, $named);
+        self::assertSame('ci-content-bot', $named->displayLabel());
+
+        $padded = new AgentToken('tok-2', '  ci-content-bot  ', 'phm_agent_cd', [], null, null, null, null, $createdAt);
+        self::assertSame('ci-content-bot', $padded->displayLabel());
+
+        $empty = new AgentToken('tok-3', '', 'phm_agent_ef', [], null, null, null, null, $createdAt);
+        self::assertSame('tok-3', $empty->displayLabel());
+
+        $whitespace = new AgentToken('tok-4', "  \t\n ", 'phm_agent_gh', [], null, null, null, null, $createdAt);
+        self::assertSame('tok-4', $whitespace->displayLabel());
     }
 }

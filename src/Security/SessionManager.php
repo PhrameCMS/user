@@ -144,6 +144,7 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
             onBehalfOf: null,
             sessionId: $session->id,
             roleIds: $user->roleIds,
+            displayName: $user->displayLabel(),
         );
 
         return new AuthenticatedSession($updatedSession, $actor);

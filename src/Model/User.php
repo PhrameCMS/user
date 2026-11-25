@@ -7,8 +7,9 @@ namespace PhrameCms\User\Model;
 use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
+use PhrameCms\Core\Contract\DisplayableInterface;
 
-final readonly class User implements JsonSerializable
+final readonly class User implements DisplayableInterface, JsonSerializable
 {
     /**
      * @param list<string> $roleIds
@@ -23,6 +24,13 @@ final readonly class User implements JsonSerializable
         public DateTimeImmutable $updatedAt,
         private ?string $passwordHash = null,
     ) {}
+
+    public function displayLabel(): string
+    {
+        $username = trim($this->username);
+
+        return $username !== '' ? $username : $this->id;
+    }
 
     public function passwordHash(): ?string
     {

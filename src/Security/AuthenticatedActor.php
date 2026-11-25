@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace PhrameCms\User\Security;
 
 use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Security\ActorType;
 
-final readonly class AuthenticatedActor implements ActorInterface
+final readonly class AuthenticatedActor implements ActorInterface, DisplayableInterface
 {
     /**
      * @param list<string> $scopes
@@ -20,11 +21,24 @@ final readonly class AuthenticatedActor implements ActorInterface
         private ?string $onBehalfOf = null,
         private ?string $sessionId = null,
         private array $roleIds = [],
+        private ?string $displayName = null,
     ) {}
 
     public function id(): string
     {
         return $this->id;
+    }
+
+    public function displayName(): ?string
+    {
+        return $this->displayName;
+    }
+
+    public function displayLabel(): string
+    {
+        $displayName = trim($this->displayName ?? '');
+
+        return $displayName !== '' ? $displayName : $this->id;
     }
 
     public function type(): ActorType

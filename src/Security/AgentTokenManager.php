@@ -115,6 +115,7 @@ final readonly class AgentTokenManager implements TokenAuthenticatorInterface
             scopes: $token->scopes,
             onBehalfOf: $token->onBehalfOf,
             sessionId: $sessionId,
+            displayName: $token->displayLabel(),
         );
     }
 }

@@ -69,6 +69,8 @@ final class AgentTokenManagerAndRepositoryTest extends TestCase
 
         $actor = $this->manager->authenticate($plaintext, 'sess-mcp-1');
         self::assertSame('tok-1', $actor->id());
+        self::assertSame('ci-publisher', $actor->displayName());
+        self::assertSame('ci-publisher', $actor->displayLabel());
         self::assertSame(ActorType::Agent, $actor->type());
         self::assertSame(['entity.article.create', 'config.read'], $actor->scopes());
         self::assertSame('usr-42', $actor->onBehalfOf());
@@ -176,6 +178,8 @@ final class AgentTokenManagerAndRepositoryTest extends TestCase
 
         $actor = $this->manager->authenticate($t1->plaintextToken);
         self::assertSame(['s1', 's3'], $actor->scopes());
+        self::assertSame('first-renamed', $actor->displayName());
+        self::assertSame('first-renamed', $actor->displayLabel());
 
         // Creating a brand-new token without tokenHash throws UserException
         $this->expectException(UserException::class);

@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace PhrameCms\User\Model;
 
 use JsonSerializable;
+use PhrameCms\Core\Contract\DisplayableInterface;
 
-final readonly class Role implements JsonSerializable
+final readonly class Role implements DisplayableInterface, JsonSerializable
 {
     /**
      * @param list<string> $permissions
@@ -17,6 +18,21 @@ final readonly class Role implements JsonSerializable
         public string $label,
         public array $permissions = [],
     ) {}
+
+    public function displayLabel(): string
+    {
+        $label = trim($this->label);
+        if ($label !== '') {
+            return $label;
+        }
+
+        $name = trim($this->name);
+        if ($name !== '') {
+            return $name;
+        }
+
+        return $this->id;
+    }
 
     /**
      * @return array{

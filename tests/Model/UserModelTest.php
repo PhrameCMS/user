@@ -7,6 +7,7 @@ namespace PhrameCms\User\Tests\Model;
 use DateTimeImmutable;
 use DateTimeZone;
 use JsonSerializable;
+use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\User\Model\User;
 use PHPUnit\Framework\TestCase;
 
@@ -72,5 +73,23 @@ final class UserModelTest extends TestCase
         self::assertNull($user->passwordHash());
         self::assertFalse($user->toArray()['active']);
         self::assertSame([], $user->toArray()['roleIds']);
+    }
+
+    public function testDisplayLabelReturnsTrimmedUsernameOrFallsBackToId(): void
+    {
+        $now = new DateTimeImmutable('2026-11-23T12:00:00+00:00');
+
+        $named = new User('usr-1', 'alice', 'alice@example.com', true, [], $now, $now);
+        self::assertInstanceOf(DisplayableInterface::class, $named);
+        self::assertSame('alice', $named->displayLabel());
+
+        $padded = new User('usr-2', '  alice  ', 'alice2@example.com', true, [], $now, $now);
+        self::assertSame('alice', $padded->displayLabel());
+
+        $empty = new User('usr-3', '', 'empty@example.com', true, [], $now, $now);
+        self::assertSame('usr-3', $empty->displayLabel());
+
+        $whitespace = new User('usr-4', "  \t\n ", 'ws@example.com', true, [], $now, $now);
+        self::assertSame('usr-4', $whitespace->displayLabel());
     }
 }

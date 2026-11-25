@@ -7,8 +7,9 @@ namespace PhrameCms\User\Model;
 use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
+use PhrameCms\Core\Contract\DisplayableInterface;
 
-final readonly class AgentToken implements JsonSerializable
+final readonly class AgentToken implements DisplayableInterface, JsonSerializable
 {
     /**
      * @param list<string> $scopes
@@ -25,6 +26,13 @@ final readonly class AgentToken implements JsonSerializable
         public DateTimeImmutable $createdAt,
         private ?string $tokenHash = null,
     ) {}
+
+    public function displayLabel(): string
+    {
+        $name = trim($this->name);
+
+        return $name !== '' ? $name : $this->id;
+    }
 
     public function tokenHash(): ?string
     {
