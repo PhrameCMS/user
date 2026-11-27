@@ -10,6 +10,10 @@ use PhrameCms\Core\Security\ActorType;
 
 final readonly class AuthenticatedActor implements ActorInterface, DisplayableInterface
 {
+    public const string ANONYMOUS_ACTOR_ID = 'anonymous';
+    public const string ANONYMOUS_ROLE_ID = 'role_anonymous';
+    public const string ANONYMOUS_ROLE_NAME = 'anonymous';
+
     /**
      * @param list<string> $scopes
      * @param list<string> $roleIds
@@ -23,6 +27,25 @@ final readonly class AuthenticatedActor implements ActorInterface, DisplayableIn
         private array $roleIds = [],
         private ?string $displayName = null,
     ) {}
+
+    public static function anonymous(): self
+    {
+        return new self(
+            id: self::ANONYMOUS_ACTOR_ID,
+            type: ActorType::Human,
+            scopes: [],
+            roleIds: [self::ANONYMOUS_ROLE_ID],
+            displayName: 'Anonymous',
+        );
+    }
+
+    public function isAnonymous(): bool
+    {
+        return $this->id === self::ANONYMOUS_ACTOR_ID
+            && $this->type === ActorType::Human
+            && $this->roleIds === [self::ANONYMOUS_ROLE_ID]
+            && $this->scopes === [];
+    }
 
     public function id(): string
     {

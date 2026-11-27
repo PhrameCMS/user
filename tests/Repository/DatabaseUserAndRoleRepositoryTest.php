@@ -14,6 +14,7 @@ use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AuthenticatedActor;
 use PHPUnit\Framework\TestCase;
 
 final class DatabaseUserAndRoleRepositoryTest extends TestCase
@@ -226,5 +227,35 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
     {
         $this->expectException(UserException::class);
         $this->roles->list(offset: -1);
+    }
+
+    public function testAnonymousRoleDefaultsToEmptyPermissionsAndSupportsExplicitOptInGrants(): void
+    {
+        // Schema installation must not pre-seed or grant default permissions to role_anonymous
+        self::assertNull($this->roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID));
+        self::assertNull($this->roles->findByName(AuthenticatedActor::ANONYMOUS_ROLE_NAME));
+
+        $anonymousRole = new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+        );
+        self::assertSame([], $anonymousRole->permissions);
+
+        $this->roles->save($anonymousRole);
+        $loaded = $this->roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($loaded);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ROLE_NAME, $loaded->name);
+        self::assertSame([], $loaded->permissions);
+
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+        $updated = $this->roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($updated);
+        self::assertSame(['entity.content.article.read_published'], $updated->permissions);
     }
 }

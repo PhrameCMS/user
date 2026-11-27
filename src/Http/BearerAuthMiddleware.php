@@ -7,6 +7,7 @@ namespace PhrameCms\User\Http;
 use PhrameCms\Routing\Route;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Exception\AuthenticationException;
+use PhrameCms\User\Security\AuthenticatedActor;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -17,6 +18,7 @@ use Psr\Http\Server\RequestHandlerInterface;
 final readonly class BearerAuthMiddleware implements MiddlewareInterface
 {
     public const string ACTOR_ATTRIBUTE = 'phrame.actor';
+    public const string ANONYMOUS_ATTRIBUTE = 'phrame.anonymous';
     public const string ROUTE_ATTRIBUTE = 'phrame.route';
     public const string SESSION_ID_HEADER = 'X-Session-Id';
     public const string PROBLEM_CONTENT_TYPE = 'application/problem+json';
@@ -30,7 +32,9 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $request = $request->withoutAttribute(self::ACTOR_ATTRIBUTE);
+        $request = $request
+            ->withoutAttribute(self::ACTOR_ATTRIBUTE)
+            ->withoutAttribute(self::ANONYMOUS_ATTRIBUTE);
 
         if (self::isSessionAuthRoute($request)) {
             return $handler->handle($request);
@@ -41,6 +45,14 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
         if ($authorizationHeaders === []) {
             if (self::isPublicRoute($request)) {
                 return $handler->handle($request);
+            }
+
+            if (self::isOptionalAuthRoute($request)) {
+                return $handler->handle(
+                    $request
+                        ->withAttribute(self::ACTOR_ATTRIBUTE, AuthenticatedActor::anonymous())
+                        ->withAttribute(self::ANONYMOUS_ATTRIBUTE, true),
+                );
             }
 
             return $this->unauthorizedResponse($request, 'Authentication required.');
@@ -82,6 +94,13 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
         $meta = self::extractRouteMeta($request);
 
         return ($meta['public'] ?? null) === true;
+    }
+
+    private static function isOptionalAuthRoute(ServerRequestInterface $request): bool
+    {
+        $meta = self::extractRouteMeta($request);
+
+        return ($meta['optional_auth'] ?? null) === true;
     }
 
     private static function isSessionAuthRoute(ServerRequestInterface $request): bool

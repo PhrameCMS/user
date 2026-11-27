@@ -19,6 +19,8 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
  * - {@see ActorType::System}: Permitted ONLY when `$context[self::INTERNAL_SYSTEM_CONTEXT_KEY] === true`.
  * - {@see ActorType::Agent}: Strictly bound to the actor's explicit `scopes()` allowlist;
  *   NEVER inherits human role permissions even when `onBehalfOf()` or `roleIds()` is populated.
+ * - Anonymous actor ({@see AuthenticatedActor::isAnonymous()}): Resolves permissions exclusively
+ *   from `role_anonymous` and NEVER queries {@see UserRepositoryInterface}.
  * - {@see ActorType::Human}: Resolves permissions from assigned `Role` entities plus any explicit `scopes()`.
  */
 final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerInterface
@@ -222,6 +224,14 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         // AI Agent actors are strictly bound to explicit token scopes and never inherit human roles.
         if ($actor->type() === ActorType::Agent) {
             return $actor->scopes();
+        }
+
+        // Anonymous actors resolve permissions exclusively from role_anonymous
+        // and must never query UserRepositoryInterface.
+        if ($actor instanceof AuthenticatedActor && $actor->isAnonymous()) {
+            $anonymousRole = $this->roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+
+            return $anonymousRole !== null ? $anonymousRole->permissions : [];
         }
 
         $roleIds = $actor instanceof AuthenticatedActor ? $actor->roleIds() : [];

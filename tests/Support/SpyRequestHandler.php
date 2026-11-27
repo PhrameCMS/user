@@ -15,6 +15,8 @@ final class SpyRequestHandler implements RequestHandlerInterface
 {
     public bool $called = false;
     public mixed $capturedActor = null;
+    public mixed $capturedAnonymous = null;
+    public bool $hasAnonymousAttribute = false;
     public mixed $capturedSession = null;
 
     public function __construct(
@@ -25,6 +27,11 @@ final class SpyRequestHandler implements RequestHandlerInterface
     {
         $this->called = true;
         $this->capturedActor = $request->getAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE);
+        $this->capturedAnonymous = $request->getAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE);
+        $this->hasAnonymousAttribute = array_key_exists(
+            BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE,
+            $request->getAttributes(),
+        );
         $this->capturedSession = $request->getAttribute(SessionAuthMiddleware::SESSION_ATTRIBUTE);
 
         return $this->responseFactory->createResponse(200);

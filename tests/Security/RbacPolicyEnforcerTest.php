@@ -21,6 +21,7 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
@@ -556,6 +557,203 @@ final class RbacPolicyEnforcerTest extends TestCase
         self::assertFalse($this->enforcer->canDiscover($systemActor, $whoamiMeta));
         self::assertFalse($this->enforcer->canDiscover($systemActor, $staticMeta));
         self::assertFalse($this->enforcer->canDiscover($systemActor, $dynamicMeta));
+    }
+
+    public function testAnonymousActorIsDenyByDefaultAndResolvesExclusivelyFromRoleAnonymous(): void
+    {
+        $anonymous = AuthenticatedActor::anonymous();
+        $readPublishedMeta = self::operationMetadata(
+            'entity.article.read_published',
+            ['entity.content.article.read_published'],
+            [],
+        );
+        $dynamicReadMeta = self::operationMetadata(
+            'entity.read_published',
+            [],
+            ['entity.*.*.read_published'],
+        );
+
+        // 1. Denied when role_anonymous is absent
+        try {
+            $this->enforcer->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+            self::fail('Expected AuthorizationException when role_anonymous is absent.');
+        } catch (AuthorizationException $e) {
+            self::assertSame('anonymous', $e->actorId());
+        }
+        self::assertFalse($this->enforcer->canDiscover($anonymous, $readPublishedMeta));
+        self::assertFalse($this->enforcer->canDiscover($anonymous, $dynamicReadMeta));
+
+        // 2. Denied when role_anonymous exists with empty permissions
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: [],
+        ));
+        try {
+            $this->enforcer->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+            self::fail('Expected AuthorizationException when role_anonymous has empty permissions.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertFalse($this->enforcer->canDiscover($anonymous, $readPublishedMeta));
+        self::assertFalse($this->enforcer->canDiscover($anonymous, $dynamicReadMeta));
+
+        // 3. Shadow User record with id='anonymous' and superadmin role is NEVER inherited
+        $this->roles->save(new Role('role-superadmin', 'superadmin', 'Super Admin', ['*']));
+        $now = new DateTimeImmutable('2026-11-26T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            username: 'anonymous',
+            email: 'anon@example.com',
+            active: true,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+
+        try {
+            $this->enforcer->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+            self::fail('Anonymous actor must never inherit roles from a User row with id="anonymous".');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+        self::assertFalse($this->enforcer->canDiscover($anonymous, $readPublishedMeta));
+
+        // 4. Permitted ONLY for explicitly granted permissions on role_anonymous,
+        // and even an inactive User row with id='anonymous' does not block anonymous access
+        $this->users->save(new User(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            username: 'anonymous',
+            email: 'anon@example.com',
+            active: false,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        $this->enforcer->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+        self::assertTrue($this->enforcer->canDiscover($anonymous, $readPublishedMeta));
+        self::assertTrue($this->enforcer->canDiscover($anonymous, $dynamicReadMeta));
+
+        try {
+            $this->enforcer->assertAllowed($anonymous, 'entity.article.read', ['entity.content.article.read']);
+            self::fail('Expected AuthorizationException for ungranted permission.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 5. Enforcer works without UserRepositoryInterface
+        $enforcerWithoutUsers = new RbacPolicyEnforcer($this->roles);
+        $enforcerWithoutUsers->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+        self::assertTrue($enforcerWithoutUsers->canDiscover($anonymous, $readPublishedMeta));
+    }
+
+    public function testAnonymousActorNeverQueriesUserRepository(): void
+    {
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        $spyUsers = new class ($this->users) implements UserRepositoryInterface {
+            public int $findByIdCalls = 0;
+
+            public function __construct(private readonly UserRepositoryInterface $inner) {}
+
+            public function findById(string $id): ?User
+            {
+                $this->findByIdCalls++;
+
+                return $this->inner->findById($id);
+            }
+
+            public function findByUsername(string $username): ?User
+            {
+                return $this->inner->findByUsername($username);
+            }
+
+            public function list(int $limit = 50, int $offset = 0): array
+            {
+                return $this->inner->list($limit, $offset);
+            }
+
+            public function save(User $user): void
+            {
+                $this->inner->save($user);
+            }
+
+            public function assignRole(string $userId, string $roleId): void
+            {
+                $this->inner->assignRole($userId, $roleId);
+            }
+
+            public function revokeRole(string $userId, string $roleId): void
+            {
+                $this->inner->revokeRole($userId, $roleId);
+            }
+        };
+
+        $enforcer = new RbacPolicyEnforcer($this->roles, $spyUsers);
+        $anonymous = AuthenticatedActor::anonymous();
+
+        $enforcer->assertAllowed($anonymous, 'entity.article.read_published', ['entity.content.article.read_published']);
+        self::assertTrue($enforcer->canDiscover(
+            $anonymous,
+            self::operationMetadata('entity.read_published', [], ['entity.*.*.read_published']),
+        ));
+        self::assertSame(0, $spyUsers->findByIdCalls);
+
+        // Non-anonymous AuthenticatedActor (e.g. with extra role) still uses normal human path
+        $nonAnonymousSpoof = new AuthenticatedActor(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            type: ActorType::Human,
+            roleIds: [AuthenticatedActor::ANONYMOUS_ROLE_ID, 'role-extra'],
+        );
+        $enforcer->assertAllowed($nonAnonymousSpoof, 'entity.article.read_published', ['entity.content.article.read_published']);
+        self::assertSame(1, $spyUsers->findByIdCalls);
+
+        // Plain ActorInterface (not AuthenticatedActor) with id='anonymous' also uses normal human path
+        $plainActor = new class implements ActorInterface {
+            public function id(): string
+            {
+                return AuthenticatedActor::ANONYMOUS_ACTOR_ID;
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+        try {
+            $enforcer->assertAllowed($plainActor, 'entity.article.read_published', ['entity.content.article.read_published']);
+            self::fail('Expected AuthorizationException when plain actor has no roles in UserRepository.');
+        } catch (AuthorizationException) {
+            self::assertSame(2, $spyUsers->findByIdCalls);
+        }
     }
 
     /**

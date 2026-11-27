@@ -141,6 +141,7 @@ final class BearerAuthMiddlewareTest extends TestCase
         $handler = $this->createSpyHandler();
         $request = $psr17->createServerRequest('GET', '/health')
             ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE, true)
             ->withAttribute(
                 BearerAuthMiddleware::ROUTE_ATTRIBUTE,
                 new Route(
@@ -156,6 +157,8 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         self::assertTrue($handler->called);
         self::assertNull($handler->capturedActor);
+        self::assertFalse($handler->hasAnonymousAttribute);
+        self::assertNull($handler->capturedAnonymous);
 
         // Array-based route metadata fallback
         $arrayHandler = $this->createSpyHandler();
@@ -177,6 +180,7 @@ final class BearerAuthMiddlewareTest extends TestCase
         $sessionHandler = $this->createSpyHandler();
         $sessionRequest = $psr17->createServerRequest('GET', '/admin/dashboard')
             ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE, true)
             ->withAttribute(
                 BearerAuthMiddleware::ROUTE_ATTRIBUTE,
                 new Route(
@@ -192,6 +196,8 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertSame(200, $sessionResponse->getStatusCode());
         self::assertTrue($sessionHandler->called);
         self::assertNull($sessionHandler->capturedActor);
+        self::assertFalse($sessionHandler->hasAnonymousAttribute);
+        self::assertNull($sessionHandler->capturedAnonymous);
 
         // Array-based route metadata fallback for meta['auth'] === 'session'
         $arraySessionHandler = $this->createSpyHandler();
@@ -325,6 +331,20 @@ final class BearerAuthMiddlewareTest extends TestCase
                 meta: ['public' => true],
             ),
             new Route(
+                name: 'articles.public',
+                methods: ['GET'],
+                path: '/api/v1/content/article',
+                handler: static function (ServerRequestInterface $request) use ($psr17): ResponseInterface {
+                    $actor = $request->getAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE);
+                    $isAnonymous = $request->getAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE);
+                    self::assertInstanceOf(AuthenticatedActor::class, $actor);
+
+                    return $psr17->createResponse(200)
+                        ->withBody($psr17->createStream($actor->id() . ':' . ($isAnonymous === true ? 'anon' : 'auth')));
+                },
+                meta: ['optional_auth' => true],
+            ),
+            new Route(
                 name: 'whoami',
                 methods: ['GET'],
                 path: '/api/whoami',
@@ -348,6 +368,17 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertSame(200, $publicRes->getStatusCode());
         self::assertSame('ok', (string) $publicRes->getBody());
 
+        $optionalAnonRes = $kernel->handle($psr17->createServerRequest('GET', '/api/v1/content/article'));
+        self::assertSame(200, $optionalAnonRes->getStatusCode());
+        self::assertSame('anonymous:anon', (string) $optionalAnonRes->getBody());
+
+        $optionalAuthRes = $kernel->handle(
+            $psr17->createServerRequest('GET', '/api/v1/content/article')
+                ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken),
+        );
+        self::assertSame(200, $optionalAuthRes->getStatusCode());
+        self::assertSame('tok-kernel:auth', (string) $optionalAuthRes->getBody());
+
         $unauthRes = $kernel->handle($psr17->createServerRequest('GET', '/api/whoami'));
         $this->assertUnauthorizedProblemResponse($unauthRes, '/api/whoami');
 
@@ -357,6 +388,127 @@ final class BearerAuthMiddlewareTest extends TestCase
         );
         self::assertSame(200, $authRes->getStatusCode());
         self::assertSame('tok-kernel', (string) $authRes->getBody());
+    }
+
+    public function testOptionalAuthRouteAttachesAnonymousActorWhenAuthorizationMissingAndRejectsInvalidTokens(): void
+    {
+        self::assertSame('phrame.anonymous', BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE);
+
+        $psr17 = $this->psr17;
+        $issued = $this->tokenManager->issue(
+            name: 'reader-agent',
+            scopes: ['entity.content.article.read_published'],
+            id: 'tok-reader-1',
+        );
+        $revoked = $this->tokenManager->issue('revoked-reader', ['entity.content.article.read_published'], id: 'tok-revoked-opt');
+        $this->tokenManager->revoke('tok-revoked-opt');
+        $expired = $this->tokenManager->issue(
+            name: 'expired-reader',
+            scopes: ['entity.content.article.read_published'],
+            expiresAt: new DateTimeImmutable('2026-11-23T12:30:00+00:00', new DateTimeZone('UTC')),
+            id: 'tok-expired-opt',
+        );
+
+        $spoofedActor = new AuthenticatedActor('usr-admin', ActorType::Human, scopes: ['*']);
+        $optionalRoute = new Route(
+            name: 'content.list',
+            methods: ['GET'],
+            path: '/api/v1/content/article',
+            handler: static fn(): ResponseInterface => $psr17->createResponse(200),
+            meta: ['optional_auth' => true],
+        );
+
+        // 1. No Authorization header -> attaches AuthenticatedActor::anonymous() & phrame.anonymous === true (and strips spoofed attributes)
+        $anonHandler = $this->createSpyHandler();
+        $anonRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
+            ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE, false)
+            ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, $optionalRoute);
+        $anonResponse = $this->middleware->process($anonRequest, $anonHandler);
+
+        self::assertSame(200, $anonResponse->getStatusCode());
+        self::assertTrue($anonHandler->called);
+        self::assertInstanceOf(AuthenticatedActor::class, $anonHandler->capturedActor);
+        self::assertTrue($anonHandler->capturedActor->isAnonymous());
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ACTOR_ID, $anonHandler->capturedActor->id());
+        self::assertSame([AuthenticatedActor::ANONYMOUS_ROLE_ID], $anonHandler->capturedActor->roleIds());
+        self::assertTrue($anonHandler->hasAnonymousAttribute);
+        self::assertTrue($anonHandler->capturedAnonymous);
+
+        // Array-based route metadata fallback for optional_auth
+        $arrayHandler = $this->createSpyHandler();
+        $arrayRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
+            ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, ['meta' => ['optional_auth' => true]]);
+        $arrayResponse = $this->middleware->process($arrayRequest, $arrayHandler);
+
+        self::assertSame(200, $arrayResponse->getStatusCode());
+        self::assertTrue($arrayHandler->called);
+        self::assertInstanceOf(AuthenticatedActor::class, $arrayHandler->capturedActor);
+        self::assertTrue($arrayHandler->capturedActor->isAnonymous());
+        self::assertTrue($arrayHandler->hasAnonymousAttribute);
+        self::assertTrue($arrayHandler->capturedAnonymous);
+
+        // 2. Valid Bearer token on optional_auth route -> attaches real actor and strips spoofed phrame.anonymous
+        $authHandler = $this->createSpyHandler();
+        $authRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
+            ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken)
+            ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $spoofedActor)
+            ->withAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE, true)
+            ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, $optionalRoute);
+        $authResponse = $this->middleware->process($authRequest, $authHandler);
+
+        self::assertSame(200, $authResponse->getStatusCode());
+        self::assertTrue($authHandler->called);
+        self::assertInstanceOf(AuthenticatedActor::class, $authHandler->capturedActor);
+        self::assertFalse($authHandler->capturedActor->isAnonymous());
+        self::assertSame('tok-reader-1', $authHandler->capturedActor->id());
+        self::assertSame(ActorType::Agent, $authHandler->capturedActor->type());
+        self::assertFalse($authHandler->hasAnonymousAttribute);
+        self::assertNull($authHandler->capturedAnonymous);
+
+        // 3. Invalid, revoked, expired, unknown, or malformed Authorization header on optional_auth -> 401 (no silent downgrade)
+        $this->clock->setNow(new DateTimeImmutable('2026-11-23T13:00:00+00:00', new DateTimeZone('UTC')));
+        foreach ([
+            ['Bearer phm_agent_' . str_repeat('0', 64)],
+            ['Bearer ' . $revoked->plaintextToken],
+            ['Bearer ' . $expired->plaintextToken],
+            ['Basic dXNlcjpwYXNz'],
+            ['Bearer'],
+            ['Bearer   '],
+            ['Bearer token with spaces'],
+            [''],
+            ['Bearer one', 'Bearer two'],
+        ] as $headerValues) {
+            $badHandler = $this->createSpyHandler();
+            $badRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
+                ->withAttribute(BearerAuthMiddleware::ROUTE_ATTRIBUTE, $optionalRoute);
+            foreach ($headerValues as $value) {
+                $badRequest = $badRequest->withAddedHeader('Authorization', $value);
+            }
+
+            $badResponse = $this->middleware->process($badRequest, $badHandler);
+            self::assertFalse($badHandler->called);
+            $this->assertUnauthorizedProblemResponse($badResponse, '/api/v1/content/article');
+        }
+
+        // 4. Strict boolean true check: non-true optional_auth values without Authorization return 401
+        foreach ([false, 'true', 1] as $nonTrueValue) {
+            $strictHandler = $this->createSpyHandler();
+            $strictRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
+                ->withAttribute(
+                    BearerAuthMiddleware::ROUTE_ATTRIBUTE,
+                    new Route(
+                        'content.strict',
+                        ['GET'],
+                        '/api/v1/content/article',
+                        static fn(): ResponseInterface => $psr17->createResponse(200),
+                        meta: ['optional_auth' => $nonTrueValue],
+                    ),
+                );
+            $strictResponse = $this->middleware->process($strictRequest, $strictHandler);
+            self::assertFalse($strictHandler->called);
+            $this->assertUnauthorizedProblemResponse($strictResponse, '/api/v1/content/article');
+        }
     }
 
     private function createSpyHandler(): SpyRequestHandler
