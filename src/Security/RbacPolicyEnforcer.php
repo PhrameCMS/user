@@ -44,40 +44,7 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         array $requiredPermissions,
         array $context = [],
     ): void {
-        if ($actor->type() === ActorType::System) {
-            if (($context[self::INTERNAL_SYSTEM_CONTEXT_KEY] ?? null) === true) {
-                return;
-            }
-
-            throw AuthorizationException::denied(
-                actorId: $actor->id(),
-                operation: $operation,
-                requiredPermissions: $requiredPermissions,
-                reason: 'System actors are only allowed in explicitly internal system contexts.',
-            );
-        }
-
-        $grantedPermissions = $this->resolveGrantedPermissions($actor, $operation, $requiredPermissions);
-
-        if ($requiredPermissions === []) {
-            return;
-        }
-
-        $missingPermissions = [];
-        foreach ($requiredPermissions as $required) {
-            if (!$this->isPermissionGranted($grantedPermissions, $required)) {
-                $missingPermissions[] = $required;
-            }
-        }
-
-        if ($missingPermissions !== []) {
-            throw AuthorizationException::denied(
-                actorId: $actor->id(),
-                operation: $operation,
-                requiredPermissions: $requiredPermissions,
-                reason: sprintf('Missing required permissions: %s.', implode(', ', $missingPermissions)),
-            );
-        }
+        $this->assertAllowedWithResolvedPermissions($actor, $operation, $requiredPermissions, $context);
     }
 
     /**
@@ -120,7 +87,12 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
     public function canDiscover(ActorInterface $actor, OperationMetadata $metadata): bool
     {
         try {
-            $this->assertAllowed($actor, $metadata->name, $metadata->requiredPermissions);
+            $grantedPermissions = $this->assertAllowedWithResolvedPermissions(
+                $actor,
+                $metadata->name,
+                $metadata->requiredPermissions,
+                [],
+            );
         } catch (AuthorizationException) {
             return false;
         }
@@ -128,12 +100,6 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         if ($metadata->discoveryPermissionPatterns === []) {
             return true;
         }
-
-        $grantedPermissions = $this->resolveGrantedPermissions(
-            $actor,
-            $metadata->name,
-            $metadata->requiredPermissions,
-        );
 
         foreach ($metadata->discoveryPermissionPatterns as $pattern) {
             foreach ($grantedPermissions as $granted) {
@@ -209,6 +175,54 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         }
 
         return $dp[$patternCount];
+    }
+
+    /**
+     * @param list<string> $requiredPermissions
+     * @param array<string, mixed> $context
+     *
+     * @return list<string>
+     *
+     * @throws AuthorizationException
+     */
+    private function assertAllowedWithResolvedPermissions(
+        ActorInterface $actor,
+        string $operation,
+        array $requiredPermissions,
+        array $context,
+    ): array {
+        if ($actor->type() === ActorType::System) {
+            if (($context[self::INTERNAL_SYSTEM_CONTEXT_KEY] ?? null) === true) {
+                return [];
+            }
+
+            throw AuthorizationException::denied(
+                actorId: $actor->id(),
+                operation: $operation,
+                requiredPermissions: $requiredPermissions,
+                reason: 'System actors are only allowed in explicitly internal system contexts.',
+            );
+        }
+
+        $grantedPermissions = $this->resolveGrantedPermissions($actor, $operation, $requiredPermissions);
+
+        $missingPermissions = [];
+        foreach ($requiredPermissions as $required) {
+            if (!$this->isPermissionGranted($grantedPermissions, $required)) {
+                $missingPermissions[] = $required;
+            }
+        }
+
+        if ($missingPermissions !== []) {
+            throw AuthorizationException::denied(
+                actorId: $actor->id(),
+                operation: $operation,
+                requiredPermissions: $requiredPermissions,
+                reason: sprintf('Missing required permissions: %s.', implode(', ', $missingPermissions)),
+            );
+        }
+
+        return $grantedPermissions;
     }
 
     /**

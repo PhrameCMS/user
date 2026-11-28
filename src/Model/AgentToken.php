@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
 use PhrameCms\Core\Contract\DisplayableInterface;
+use SensitiveParameter;
 
 final readonly class AgentToken implements DisplayableInterface, JsonSerializable
 {
@@ -24,6 +25,7 @@ final readonly class AgentToken implements DisplayableInterface, JsonSerializabl
         public ?DateTimeImmutable $revokedAt,
         public ?DateTimeImmutable $lastUsedAt,
         public DateTimeImmutable $createdAt,
+        #[SensitiveParameter]
         private ?string $tokenHash = null,
     ) {}
 

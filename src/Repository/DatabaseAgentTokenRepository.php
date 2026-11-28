@@ -12,6 +12,7 @@ use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use SensitiveParameter;
 
 final readonly class DatabaseAgentTokenRepository implements AgentTokenRepositoryInterface
 {
@@ -19,7 +20,7 @@ final readonly class DatabaseAgentTokenRepository implements AgentTokenRepositor
         private ConnectionInterface $connection,
     ) {}
 
-    public function findByTokenHash(string $tokenHash): ?AgentToken
+    public function findByTokenHash(#[SensitiveParameter] string $tokenHash): ?AgentToken
     {
         $row = $this->connection->query()
             ->table(UserSchemaInstaller::TABLE_AGENT_TOKENS)

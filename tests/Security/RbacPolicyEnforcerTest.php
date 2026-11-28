@@ -21,6 +21,7 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
@@ -754,6 +755,156 @@ final class RbacPolicyEnforcerTest extends TestCase
         } catch (AuthorizationException) {
             self::assertSame(2, $spyUsers->findByIdCalls);
         }
+    }
+
+    public function testCanDiscoverResolvesHumanPermissionsOncePerCallAndHandlesInactiveOrMissingUsers(): void
+    {
+        $this->roles->save(new Role(
+            id: 'role-multi-perm',
+            name: 'multi_perm',
+            label: 'Multi Perm',
+            permissions: ['entity.content.article.read', 'config.admin.*'],
+        ));
+        $this->roles->save(new Role(
+            id: 'role-superadmin',
+            name: 'superadmin',
+            label: 'Super Admin',
+            permissions: ['*'],
+        ));
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        $now = new DateTimeImmutable('2026-11-27T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User('usr-active', 'alice', 'alice@example.com', true, ['role-multi-perm'], $now, $now));
+        $this->users->save(new User('usr-inactive', 'bob', 'bob@example.com', false, ['role-superadmin'], $now, $now));
+
+        $spyUsers = new class ($this->users) implements UserRepositoryInterface {
+            public int $findByIdCalls = 0;
+
+            public function __construct(private readonly UserRepositoryInterface $inner) {}
+
+            public function findById(string $id): ?User
+            {
+                $this->findByIdCalls++;
+
+                return $this->inner->findById($id);
+            }
+
+            public function findByUsername(string $username): ?User
+            {
+                return $this->inner->findByUsername($username);
+            }
+
+            public function list(int $limit = 50, int $offset = 0): array
+            {
+                return $this->inner->list($limit, $offset);
+            }
+
+            public function save(User $user): void
+            {
+                $this->inner->save($user);
+            }
+
+            public function assignRole(string $userId, string $roleId): void
+            {
+                $this->inner->assignRole($userId, $roleId);
+            }
+
+            public function revokeRole(string $userId, string $roleId): void
+            {
+                $this->inner->revokeRole($userId, $roleId);
+            }
+        };
+
+        $spyRoles = new class ($this->roles) implements RoleRepositoryInterface {
+            public int $findByIdCalls = 0;
+
+            public function __construct(private readonly RoleRepositoryInterface $inner) {}
+
+            public function findById(string $id): ?Role
+            {
+                $this->findByIdCalls++;
+
+                return $this->inner->findById($id);
+            }
+
+            public function findByName(string $name): ?Role
+            {
+                return $this->inner->findByName($name);
+            }
+
+            public function save(Role $role): void
+            {
+                $this->inner->save($role);
+            }
+
+            public function list(int $limit = 50, int $offset = 0): array
+            {
+                return $this->inner->list($limit, $offset);
+            }
+        };
+
+        $enforcer = new RbacPolicyEnforcer($spyRoles, $spyUsers);
+
+        $matchingDiscoveryMeta = self::operationMetadata(
+            'config.set',
+            ['entity.content.article.read'],
+            ['config.write', 'config.*.write'],
+        );
+        $nonMatchingDiscoveryMeta = self::operationMetadata(
+            'entity.delete',
+            [],
+            ['entity.*.*.delete'],
+        );
+        $openMeta = self::operationMetadata('auth.whoami', [], []);
+        $staticRequiredMeta = self::operationMetadata('user.list', ['user.read'], []);
+
+        // 1. Active human with >=2 role permissions where the matching discovery permission is NOT first
+        $activeHuman = new AuthenticatedActor('usr-active', ActorType::Human);
+        self::assertTrue($enforcer->canDiscover($activeHuman, $matchingDiscoveryMeta));
+        self::assertSame(1, $spyUsers->findByIdCalls);
+        self::assertSame(1, $spyRoles->findByIdCalls);
+
+        // 2. Active human without matching discovery pattern returns false with 1 lookup each
+        $spyUsers->findByIdCalls = 0;
+        $spyRoles->findByIdCalls = 0;
+        self::assertFalse($enforcer->canDiscover($activeHuman, $nonMatchingDiscoveryMeta));
+        self::assertSame(1, $spyUsers->findByIdCalls);
+        self::assertSame(1, $spyRoles->findByIdCalls);
+
+        // 3. Inactive human returns false cleanly (no exception) with 1 user lookup and 0 role lookups
+        $inactiveHuman = new AuthenticatedActor('usr-inactive', ActorType::Human, roleIds: ['role-superadmin']);
+        foreach ([$openMeta, $matchingDiscoveryMeta] as $meta) {
+            $spyUsers->findByIdCalls = 0;
+            $spyRoles->findByIdCalls = 0;
+            self::assertFalse($enforcer->canDiscover($inactiveHuman, $meta));
+            self::assertSame(1, $spyUsers->findByIdCalls);
+            self::assertSame(0, $spyRoles->findByIdCalls);
+        }
+
+        // 4. Missing human user returns false cleanly on discovery/required ops with 1 user lookup and 0 role lookups
+        $missingHuman = new AuthenticatedActor('usr-missing', ActorType::Human);
+        foreach ([$matchingDiscoveryMeta, $nonMatchingDiscoveryMeta, $staticRequiredMeta] as $meta) {
+            $spyUsers->findByIdCalls = 0;
+            $spyRoles->findByIdCalls = 0;
+            self::assertFalse($enforcer->canDiscover($missingHuman, $meta));
+            self::assertSame(1, $spyUsers->findByIdCalls);
+            self::assertSame(0, $spyRoles->findByIdCalls);
+        }
+
+        // 5. Anonymous actor resolves role_anonymous at most once and never queries UserRepositoryInterface
+        $spyUsers->findByIdCalls = 0;
+        $spyRoles->findByIdCalls = 0;
+        self::assertTrue($enforcer->canDiscover(
+            AuthenticatedActor::anonymous(),
+            self::operationMetadata('entity.read_published', [], ['entity.*.*.read_published']),
+        ));
+        self::assertSame(0, $spyUsers->findByIdCalls);
+        self::assertSame(1, $spyRoles->findByIdCalls);
     }
 
     /**

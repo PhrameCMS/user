@@ -6,10 +6,11 @@ namespace PhrameCms\User\Contract;
 
 use DateTimeImmutable;
 use PhrameCms\User\Model\AgentToken;
+use SensitiveParameter;
 
 interface AgentTokenRepositoryInterface
 {
-    public function findByTokenHash(string $tokenHash): ?AgentToken;
+    public function findByTokenHash(#[SensitiveParameter] string $tokenHash): ?AgentToken;
 
     public function findById(string $id): ?AgentToken;
 

@@ -210,6 +210,58 @@ final class DatabaseAuditLoggerTest extends TestCase
         self::assertStringNotContainsString('nested-pw', $rawJson);
     }
 
+    public function testHandlesNumericStringTopLevelMetadataKeysWithoutTypeErrorAndRedactsNestedSecrets(): void
+    {
+        $now = new DateTimeImmutable('2026-11-27T12:00:00+00:00', new DateTimeZone('UTC'));
+
+        $decoded = json_decode(
+            '{"0":"value","42":{"password":"secret"},"100":{"nested":{"token":"raw-tok","safe":"ok"}}}',
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        self::assertIsArray($decoded);
+        /** @var array<string, mixed> $metadata */
+        $metadata = $decoded;
+
+        $this->logger->append(new AuditRecord(
+            id: 'aud-numeric-keys',
+            occurredAt: $now,
+            actorId: 'usr-1',
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'auth.attempt',
+            target: null,
+            dryRun: false,
+            success: true,
+            metadata: $metadata,
+        ));
+
+        $records = $this->logger->recent();
+        self::assertCount(1, $records);
+
+        self::assertSame([
+            0 => 'value',
+            42 => ['password' => '[REDACTED]'],
+            100 => [
+                'nested' => [
+                    'token' => '[REDACTED]',
+                    'safe' => 'ok',
+                ],
+            ],
+        ], $records[0]->metadata);
+
+        $rawRow = $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_AUDIT_LOG)
+            ->where('id', '=', 'aud-numeric-keys')
+            ->first();
+        self::assertNotNull($rawRow);
+        $rawJson = $rawRow['metadata'];
+        self::assertIsString($rawJson);
+        self::assertStringNotContainsString('secret', $rawJson);
+        self::assertStringNotContainsString('raw-tok', $rawJson);
+    }
+
     public function testRecentRejectsNegativeLimit(): void
     {
         $this->expectException(UserException::class);

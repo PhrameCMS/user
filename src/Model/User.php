@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
 use PhrameCms\Core\Contract\DisplayableInterface;
+use SensitiveParameter;
 
 final readonly class User implements DisplayableInterface, JsonSerializable
 {
@@ -22,6 +23,7 @@ final readonly class User implements DisplayableInterface, JsonSerializable
         public array $roleIds,
         public DateTimeImmutable $createdAt,
         public DateTimeImmutable $updatedAt,
+        #[SensitiveParameter]
         private ?string $passwordHash = null,
     ) {}
 

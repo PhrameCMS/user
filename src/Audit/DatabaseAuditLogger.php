@@ -99,15 +99,15 @@ final readonly class DatabaseAuditLogger implements AuditLoggerInterface, AuditR
     }
 
     /**
-     * @param array<string, mixed> $metadata
-     * @return array<string, mixed>
+     * @param array<array-key, mixed> $metadata
+     * @return array<array-key, mixed>
      */
     private static function redactMetadata(array $metadata): array
     {
         $sanitized = [];
 
         foreach ($metadata as $key => $value) {
-            if (self::isSensitiveKey($key)) {
+            if (is_string($key) && self::isSensitiveKey($key)) {
                 $sanitized[$key] = self::REDACTED_VALUE;
                 continue;
             }
