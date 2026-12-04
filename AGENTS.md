@@ -10,8 +10,8 @@
 - Never log plaintext passwords or raw bearer/agent tokens in audit logs or exceptions
 - Security-sensitive changes (auth bypass rules, token hashing, privilege escalation boundaries) MUST NOT carry `agent/auto-merge`
 
-## Dependencies (Early `0.x` GitHub VCS)
-- `phramecms/core`, `phramecms/database` (and optional `phramecms/routing`) via `https://github.com/PhrameCMS/*.git`
+## Dependencies
+- `phramecms/core`, `phramecms/database` (and optional `phramecms/routing`) (`^0.1` via Packagist)
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
