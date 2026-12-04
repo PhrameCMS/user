@@ -3,24 +3,10 @@
     "description": "Identity, RBAC/ABAC authorization, first-class AI Agent credentials, and persistent immutable audit logging module for PhrameCMS.",
     "type": "library",
     "license": "MIT",
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/PhrameCMS/core.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/PhrameCMS/database.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/PhrameCMS/routing.git"
-        }
-    ],
     "require": {
         "php": "^8.5",
-        "phramecms/core": "dev-main",
-        "phramecms/database": "dev-main",
+        "phramecms/core": "^0.1",
+        "phramecms/database": "^0.1",
         "psr/http-factory": "^1.0",
         "psr/http-message": "^2.0",
         "psr/http-server-handler": "^1.0",
@@ -29,7 +15,7 @@
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
         "infection/infection": "^0.35.12",
-        "phramecms/routing": "dev-main",
+        "phramecms/routing": "^0.1",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^13.0",
         "spaze/phpstan-disallowed-calls": "^4.15"
@@ -45,6 +31,11 @@
     "autoload-dev": {
         "psr-4": {
             "PhrameCms\\User\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
         }
     },
     "config": {
