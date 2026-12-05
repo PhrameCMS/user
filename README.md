@@ -1,3 +1,11 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-mark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-mark.svg">
+    <img src="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-mark.svg" alt="PhrameCMS" width="40" height="40">
+  </picture>
+</p>
+
 # PhrameCMS User, Auth & Audit (`phramecms/user`)
 
 Identity, RBAC/ABAC authorization, first-class AI Agent credentials, and persistent audit logging module for **PhrameCMS**.
