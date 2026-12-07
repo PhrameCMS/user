@@ -73,8 +73,14 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
         self::assertNotNull($loadedByUsername);
         self::assertSame('usr-1', $loadedByUsername->id);
 
+        $loadedByEmail = $this->users->findByEmail('alice@example.com');
+        self::assertNotNull($loadedByEmail);
+        self::assertSame('usr-1', $loadedByEmail->id);
+        self::assertSame(['role-editor'], $loadedByEmail->roleIds);
+
         self::assertNull($this->users->findById('missing'));
         self::assertNull($this->users->findByUsername('missing'));
+        self::assertNull($this->users->findByEmail('missing@example.com'));
     }
 
     public function testVerifyPasswordReturnsFalseWhenUserHasNoPasswordHash(): void
