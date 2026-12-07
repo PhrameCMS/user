@@ -36,7 +36,9 @@ use PhrameCms\User\Operation\RoleListOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
 use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
+use PhrameCms\User\Operation\UserRevokeRoleOperation;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
+use PhrameCms\User\Operation\UserUpdateOperation;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
 use PhrameCms\User\Repository\DatabaseOneTimeLoginTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
@@ -212,8 +214,28 @@ final readonly class UserModule implements ModuleInterface
         );
 
         $builder->singleton(
+            UserUpdateOperation::class,
+            static fn(ContainerInterface $container): UserUpdateOperation => new UserUpdateOperation(
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
+                clock: self::resolveTypedService($container, ClockInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
             UserAssignRoleOperation::class,
             static fn(ContainerInterface $container): UserAssignRoleOperation => new UserAssignRoleOperation(
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
+            UserRevokeRoleOperation::class,
+            static fn(ContainerInterface $container): UserRevokeRoleOperation => new UserRevokeRoleOperation(
                 users: self::resolveTypedService($container, UserRepositoryInterface::class),
                 roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
             ),

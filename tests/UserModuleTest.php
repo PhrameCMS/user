@@ -120,7 +120,9 @@ final class UserModuleTest extends TestCase
         $expectedOperations = [
             'user.list' => [['user.read'], false, false],
             'user.create' => [['user.write'], true, true],
+            'user.update' => [['user.write'], true, true],
             'user.assign_role' => [['user.admin'], true, true],
+            'user.revoke_role' => [['user.admin'], true, true],
             'user.set_password' => [['user.write'], true, true],
             'role.list' => [['role.read'], false, false],
             'role.create' => [['role.admin'], true, true],

@@ -13,6 +13,8 @@ interface UserRepositoryInterface
 
     public function findByUsername(string $username): ?User;
 
+    public function findByEmail(string $email): ?User;
+
     /**
      * @throws DuplicateUserException
      */

@@ -7,6 +7,10 @@ namespace PhrameCms\User\Operation;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Security\RbacPolicyEnforcer;
 
 /**
  * @internal
@@ -188,5 +192,100 @@ final class OperationSupport
             ]),
             $message,
         );
+    }
+
+    public static function roleGrantsPermission(Role $role, string $permission): bool
+    {
+        foreach ($role->permissions as $granted) {
+            if (RbacPolicyEnforcer::matchesPermission($granted, $permission)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Collects all role IDs whose permissions satisfy the given required permission.
+     *
+     * @return array<string, true>
+     */
+    public static function collectPrivilegedRoleIds(RoleRepositoryInterface $roles, string $permission): array
+    {
+        /** @var array<string, true> $privileged */
+        $privileged = [];
+        $offset = 0;
+
+        while (true) {
+            $batch = $roles->list(self::MAX_LIMIT, $offset);
+            foreach ($batch as $role) {
+                if (self::roleGrantsPermission($role, $permission)) {
+                    $privileged[$role->id] = true;
+                }
+            }
+
+            if (count($batch) < self::MAX_LIMIT) {
+                break;
+            }
+
+            $offset += self::MAX_LIMIT;
+        }
+
+        return $privileged;
+    }
+
+    /**
+     * Checks whether any list of role IDs contains at least one role ID in the privileged set.
+     *
+     * @param list<string> $roleIds
+     * @param array<string, true> $privilegedRoleIds
+     */
+    public static function hasAnyRoleId(array $roleIds, array $privilegedRoleIds): bool
+    {
+        foreach ($roleIds as $roleId) {
+            if (isset($privilegedRoleIds[$roleId])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Checks whether at least one active user other than `$excludeUserId` holds any role in `$privilegedRoleIds`.
+     *
+     * @param array<string, true> $privilegedRoleIds
+     */
+    public static function hasAnotherActiveUserWithAnyRole(
+        UserRepositoryInterface $users,
+        array $privilegedRoleIds,
+        string $excludeUserId,
+    ): bool {
+        if ($privilegedRoleIds === []) {
+            return false;
+        }
+
+        $offset = 0;
+
+        while (true) {
+            $batch = $users->list(self::MAX_LIMIT, $offset);
+            foreach ($batch as $candidate) {
+                if (!$candidate->active || $candidate->id === $excludeUserId) {
+                    continue;
+                }
+
+                if (self::hasAnyRoleId($candidate->roleIds, $privilegedRoleIds)) {
+                    return true;
+                }
+            }
+
+            if (count($batch) < self::MAX_LIMIT) {
+                break;
+            }
+
+            $offset += self::MAX_LIMIT;
+        }
+
+        return false;
     }
 }
