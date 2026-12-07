@@ -14,6 +14,7 @@ use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\TokenExpiredException;
 use PhrameCms\User\Exception\TokenRevokedException;
+use PhrameCms\User\Model\AuditQuery;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
@@ -178,5 +179,94 @@ final class DbalSqliteIntegrationTest extends TestCase
         self::assertSame(1, $purged);
         self::assertNull($sessions->findById($issued->session->id));
         self::assertNotNull($sessions->findById($second->session->id));
+    }
+
+    public function testAuditQueryFiltersAndPaginationOnSqlite(): void
+    {
+        $audit = new DatabaseAuditLogger($this->connection);
+        $base = new DateTimeImmutable('2026-12-07T11:00:00+00:00', new DateTimeZone('UTC'));
+
+        $audit->append(new AuditRecord(
+            id: 'sql-1',
+            occurredAt: $base,
+            actorId: 'usr-1',
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: 'sess-1',
+            operation: 'config.get',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-a',
+        ));
+        $audit->append(new AuditRecord(
+            id: 'sql-2',
+            occurredAt: $base->modify('+1 minute'),
+            actorId: 'tok-1',
+            actorType: ActorType::Agent,
+            onBehalfOf: 'usr-1',
+            sessionId: 'mcp-1',
+            operation: 'entity.create',
+            target: 'node-1',
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-a',
+        ));
+        $audit->append(new AuditRecord(
+            id: 'sql-3',
+            occurredAt: $base->modify('+2 minutes'),
+            actorId: 'tok-1',
+            actorType: ActorType::Agent,
+            onBehalfOf: 'usr-1',
+            sessionId: 'mcp-1',
+            operation: 'role.create',
+            target: null,
+            dryRun: false,
+            success: false,
+            correlationId: 'corr-b',
+        ));
+        $audit->append(new AuditRecord(
+            id: 'sql-4',
+            occurredAt: $base->modify('+3 minutes'),
+            actorId: 'system',
+            actorType: ActorType::System,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'user.list',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: null,
+        ));
+
+        $agentOnly = $audit->query(new AuditQuery(actorType: ActorType::Agent));
+        self::assertSame(2, $agentOnly->total);
+        self::assertSame(['sql-3', 'sql-2'], array_map(static fn(AuditRecord $r): string => $r->id, $agentOnly->records));
+
+        $deniedOnly = $audit->query(new AuditQuery(success: false));
+        self::assertSame(1, $deniedOnly->total);
+        self::assertSame(['sql-3'], array_map(static fn(AuditRecord $r): string => $r->id, $deniedOnly->records));
+
+        $corrOnly = $audit->query(new AuditQuery(correlationId: 'corr-a'));
+        self::assertSame(2, $corrOnly->total);
+        self::assertSame(['sql-2', 'sql-1'], array_map(static fn(AuditRecord $r): string => $r->id, $corrOnly->records));
+
+        $denoised = $audit->query(new AuditQuery(
+            limit: 1,
+            offset: 1,
+            excludeOperations: ['config.get', 'user.list'],
+        ));
+        self::assertSame(2, $denoised->total);
+        self::assertSame(1, $denoised->limit);
+        self::assertSame(1, $denoised->offset);
+        self::assertSame(['sql-2'], array_map(static fn(AuditRecord $r): string => $r->id, $denoised->records));
+
+        $countOnly = $audit->query(new AuditQuery(limit: 0, success: true));
+        self::assertSame(3, $countOnly->total);
+        self::assertSame([], $countOnly->records);
+
+        // Backward compatibility with recent()
+        $recent = $audit->recent(limit: 2, actorId: 'tok-1');
+        self::assertSame(['sql-3', 'sql-2'], array_map(static fn(AuditRecord $r): string => $r->id, $recent));
     }
 }

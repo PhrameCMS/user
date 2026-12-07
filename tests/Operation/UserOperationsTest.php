@@ -6,6 +6,7 @@ namespace PhrameCms\User\Tests\Operation;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
@@ -659,18 +660,154 @@ final class UserOperationsTest extends TestCase
         self::assertSame(0, $bus->execute(new OperationRequest('agent_token.list', ['limit' => 0, 'offset' => 0], new ExecutionContext($admin, 'c-tl0')))->data['count']);
         self::assertSame(1, $bus->execute(new OperationRequest('agent_token.list', ['limit' => 1, 'offset' => 0], new ExecutionContext($admin, 'c-tl1')))->data['count']);
 
-        // Audit list with explicit nulls and verify full record shape
+        // Audit list with explicit nulls and verify full record shape + pagination metadata
         $auditRes = $bus->execute(new OperationRequest(
             'audit.list',
-            ['limit' => 5, 'actor_id' => null, 'operation' => null],
+            [
+                'limit' => 5,
+                'offset' => 0,
+                'actor_id' => null,
+                'actor_type' => null,
+                'operation' => null,
+                'success' => null,
+                'correlation_id' => null,
+                'exclude_operations' => null,
+            ],
             new ExecutionContext($admin, 'c-aud-nulls'),
         ));
         self::assertSame(5, $auditRes->data['count'] ?? null);
+        self::assertSame(5, $auditRes->data['limit'] ?? null);
+        self::assertSame(0, $auditRes->data['offset'] ?? null);
+        self::assertIsInt($auditRes->data['total'] ?? null);
+        self::assertGreaterThanOrEqual(5, $auditRes->data['total']);
         /** @var list<array<string, mixed>> $records */
         $records = $auditRes->data['records'];
         self::assertArrayHasKey('occurred_at', $records[0]);
         self::assertArrayHasKey('correlation_id', $records[0]);
         self::assertArrayHasKey('metadata', $records[0]);
+    }
+
+    public function testAuditListSupportsServerSideFiltersOffsetPaginationAndTotal(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-07T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $audits = $this->getService($container, AuditRepositoryInterface::class);
+        $registry = $this->getService($container, OperationRegistry::class);
+        $validator = new JsonSchemaValidator();
+
+        $admin = new AuthenticatedActor('usr-admin', ActorType::Human, scopes: ['*']);
+        $agent = new AuthenticatedActor('tok-agent', ActorType::Agent, scopes: ['user.read', 'role.read'], onBehalfOf: 'usr-admin');
+
+        // Seed mixed audit events through the OperationBus (including a denied RBAC attempt)
+        $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($admin, 'corr-batch-1')));
+        $clock->setNow($clock->now()->modify('+1 second'));
+        $bus->execute(new OperationRequest('role.list', [], new ExecutionContext($admin, 'corr-batch-1')));
+        $clock->setNow($clock->now()->modify('+1 second'));
+        $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($agent, 'corr-agent-1')));
+        $clock->setNow($clock->now()->modify('+1 second'));
+
+        try {
+            $bus->execute(new OperationRequest('role.create', ['name' => 'nope', 'label' => 'Nope'], new ExecutionContext($agent, 'corr-agent-denied')));
+            self::fail('Expected AuthorizationException for unauthorized agent role.create.');
+        } catch (AuthorizationException) {
+            // Expected denied audit entry
+        }
+
+        $clock->setNow($clock->now()->modify('+1 second'));
+        $audits->append(new AuditRecord(
+            id: 'aud-sys-seed',
+            occurredAt: $clock->now(),
+            actorId: 'system',
+            actorType: ActorType::System,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'config.get',
+            target: 'app.name',
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-sys',
+        ));
+
+        // 1. Filter by actor_type = agent
+        $agentRes = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['actor_type' => 'agent'],
+            new ExecutionContext($admin, 'corr-query-1'),
+        ));
+        self::assertTrue($validator->validate($agentRes->data, $registry->get('audit.list')->metadata()->outputSchema)->isValid());
+        self::assertSame(2, $agentRes->data['total']);
+        self::assertSame(2, $agentRes->data['count']);
+        self::assertSame(0, $agentRes->data['offset']);
+        /** @var list<array{actor_type: string, operation: string, success: bool}> $agentRecords */
+        $agentRecords = $agentRes->data['records'];
+        self::assertSame(['role.create', 'user.list'], array_column($agentRecords, 'operation'));
+
+        // 2. Filter by success = false
+        $deniedRes = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['success' => false],
+            new ExecutionContext($admin, 'corr-query-2'),
+        ));
+        self::assertSame(1, $deniedRes->data['total']);
+        self::assertSame(1, $deniedRes->data['count']);
+        /** @var list<array{operation: string, success: bool, correlation_id: string|null}> $deniedRecords */
+        $deniedRecords = $deniedRes->data['records'];
+        self::assertSame('role.create', $deniedRecords[0]['operation']);
+        self::assertFalse($deniedRecords[0]['success']);
+        self::assertSame('corr-agent-denied', $deniedRecords[0]['correlation_id']);
+
+        // 3. Filter by correlation_id
+        $corrRes = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['correlation_id' => 'corr-batch-1'],
+            new ExecutionContext($admin, 'corr-query-3'),
+        ));
+        self::assertSame(2, $corrRes->data['total']);
+        /** @var list<array{operation: string}> $corrRecords */
+        $corrRecords = $corrRes->data['records'];
+        self::assertSame(['role.list', 'user.list'], array_column($corrRecords, 'operation'));
+
+        // 4. Filter by exclude_operations + pagination (offset & total)
+        $denoisedPage = $bus->execute(new OperationRequest(
+            'audit.list',
+            [
+                'exclude_operations' => ['user.list', 'role.list', 'audit.list'],
+                'limit' => 1,
+                'offset' => 1,
+            ],
+            new ExecutionContext($admin, 'corr-query-4'),
+        ));
+        self::assertSame(2, $denoisedPage->data['total']);
+        self::assertSame(1, $denoisedPage->data['count']);
+        self::assertSame(1, $denoisedPage->data['limit']);
+        self::assertSame(1, $denoisedPage->data['offset']);
+        /** @var list<array{operation: string}> $denoisedRecords */
+        $denoisedRecords = $denoisedPage->data['records'];
+        self::assertSame('role.create', $denoisedRecords[0]['operation']);
+
+        // 5. Count-only query with limit = 0 returns total without records
+        $countOnly = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['limit' => 0, 'actor_type' => 'system'],
+            new ExecutionContext($admin, 'corr-query-5'),
+        ));
+        self::assertSame(1, $countOnly->data['total']);
+        self::assertSame(0, $countOnly->data['count']);
+        self::assertSame([], $countOnly->data['records']);
+
+        // 6. Backward-compatible call using only {limit, actor_id, operation}
+        $legacyRes = $bus->execute(new OperationRequest(
+            'audit.list',
+            ['limit' => 10, 'actor_id' => 'tok-agent', 'operation' => 'user.list'],
+            new ExecutionContext($admin, 'corr-query-6'),
+        ));
+        self::assertSame(1, $legacyRes->data['total']);
+        self::assertSame(1, $legacyRes->data['count']);
+        self::assertSame(10, $legacyRes->data['limit']);
+        self::assertSame(0, $legacyRes->data['offset']);
     }
 
     public function testSchemasTrimmingSortingDefaultClocksAndDirectValidation(): void
@@ -789,6 +926,13 @@ final class UserOperationsTest extends TestCase
         self::assertFalse($validator->validate(['limit' => '10'], $registry->get('user.list')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['actor_id' => ''], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['actor_id' => $name192], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['actor_type' => 'robot'], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertTrue($validator->validate(['actor_type' => null], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertTrue($validator->validate(['actor_type' => 'agent', 'success' => false, 'offset' => 10, 'correlation_id' => 'c1', 'exclude_operations' => ['config.get']], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['success' => 'true'], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['offset' => -1], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['correlation_id' => ''], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['exclude_operations' => ['']], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['extra' => 1], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
 
         // Direct OperationSupport & operation execute() validation edge cases + default SystemClock fallback
@@ -813,6 +957,12 @@ final class UserOperationsTest extends TestCase
             ['/limit', static fn(): mixed => $roleList->execute(['limit' => -1], $ctx)],
             ['/limit', static fn(): mixed => $tokenList->execute(['limit' => 201], $ctx)],
             ['/offset', static fn(): mixed => $auditList->execute(['offset' => '0'], $ctx)],
+            ['/actor_type', static fn(): mixed => $auditList->execute(['actor_type' => 123], $ctx)],
+            ['/actor_type', static fn(): mixed => $auditList->execute(['actor_type' => 'robot'], $ctx)],
+            ['/success', static fn(): mixed => $auditList->execute(['success' => 'yes'], $ctx)],
+            ['/correlation_id', static fn(): mixed => $auditList->execute(['correlation_id' => '   '], $ctx)],
+            ['/exclude_operations', static fn(): mixed => $auditList->execute(['exclude_operations' => 'config.get'], $ctx)],
+            ['/exclude_operations/0', static fn(): mixed => $auditList->execute(['exclude_operations' => ['  ']], $ctx)],
             ['/offset', static fn(): mixed => $userList->execute(['offset' => -1], $ctx)],
             ['/username', static fn(): mixed => $defaultUserCreate->execute(['username' => 123, 'email' => 'a@b.com'], $ctx)],
             ['/active', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'active' => 'yes'], $ctx)],
