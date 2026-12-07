@@ -852,6 +852,16 @@ final class RbacPolicyEnforcerTest extends TestCase
                 $this->inner->save($role);
             }
 
+            public function delete(string $id): void
+            {
+                $this->inner->delete($id);
+            }
+
+            public function countAssignedUsers(string $roleId): int
+            {
+                return $this->inner->countAssignedUsers($roleId);
+            }
+
             public function list(int $limit = 50, int $offset = 0): array
             {
                 return $this->inner->list($limit, $offset);

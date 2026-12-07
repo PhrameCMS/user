@@ -32,7 +32,9 @@ use PhrameCms\User\Operation\AgentTokenRevokeOperation;
 use PhrameCms\User\Operation\AuditListOperation;
 use PhrameCms\User\Operation\AuthWhoamiOperation;
 use PhrameCms\User\Operation\RoleCreateOperation;
+use PhrameCms\User\Operation\RoleDeleteOperation;
 use PhrameCms\User\Operation\RoleListOperation;
+use PhrameCms\User\Operation\RoleUpdateOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
 use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
@@ -264,6 +266,24 @@ final readonly class UserModule implements ModuleInterface
             RoleCreateOperation::class,
             static fn(ContainerInterface $container): RoleCreateOperation => new RoleCreateOperation(
                 self::resolveTypedService($container, RoleRepositoryInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
+            RoleUpdateOperation::class,
+            static fn(ContainerInterface $container): RoleUpdateOperation => new RoleUpdateOperation(
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
+            ),
+            [OperationRegistry::OPERATION_TAG],
+        );
+
+        $builder->singleton(
+            RoleDeleteOperation::class,
+            static fn(ContainerInterface $container): RoleDeleteOperation => new RoleDeleteOperation(
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );

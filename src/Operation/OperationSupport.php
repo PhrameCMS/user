@@ -194,15 +194,23 @@ final class OperationSupport
         );
     }
 
-    public static function roleGrantsPermission(Role $role, string $permission): bool
+    /**
+     * @param list<string> $permissions
+     */
+    public static function permissionsGrant(array $permissions, string $requiredPermission): bool
     {
-        foreach ($role->permissions as $granted) {
-            if (RbacPolicyEnforcer::matchesPermission($granted, $permission)) {
+        foreach ($permissions as $granted) {
+            if (RbacPolicyEnforcer::matchesPermission($granted, $requiredPermission)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public static function roleGrantsPermission(Role $role, string $permission): bool
+    {
+        return self::permissionsGrant($role->permissions, $permission);
     }
 
     /**
@@ -287,5 +295,48 @@ final class OperationSupport
         }
 
         return false;
+    }
+
+    /**
+     * Returns true when removing `$requiredPermission` from `$targetRoleId` would leave
+     * zero active users with any role granting `$requiredPermission`, while at least one
+     * active user currently relies on `$targetRoleId` for it.
+     */
+    public static function wouldLockOutActiveRolePermission(
+        RoleRepositoryInterface $roles,
+        UserRepositoryInterface $users,
+        string $targetRoleId,
+        string $requiredPermission,
+    ): bool {
+        $otherPrivilegedRoleIds = self::collectPrivilegedRoleIds($roles, $requiredPermission);
+        unset($otherPrivilegedRoleIds[$targetRoleId]);
+
+        $targetUsedByActiveUser = false;
+        $offset = 0;
+
+        while (true) {
+            $batch = $users->list(self::MAX_LIMIT, $offset);
+            foreach ($batch as $user) {
+                if (!$user->active) {
+                    continue;
+                }
+
+                if (in_array($targetRoleId, $user->roleIds, true)) {
+                    $targetUsedByActiveUser = true;
+                }
+
+                if (self::hasAnyRoleId($user->roleIds, $otherPrivilegedRoleIds)) {
+                    return false;
+                }
+            }
+
+            if (count($batch) < self::MAX_LIMIT) {
+                break;
+            }
+
+            $offset += self::MAX_LIMIT;
+        }
+
+        return $targetUsedByActiveUser;
     }
 }

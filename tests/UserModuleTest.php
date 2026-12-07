@@ -126,6 +126,8 @@ final class UserModuleTest extends TestCase
             'user.set_password' => [['user.write'], true, true],
             'role.list' => [['role.read'], false, false],
             'role.create' => [['role.admin'], true, true],
+            'role.update' => [['role.admin'], true, true],
+            'role.delete' => [['role.admin'], true, true],
             'agent_token.list' => [['agent_token.read'], false, false],
             'agent_token.create' => [['agent_token.write'], true, true],
             'agent_token.revoke' => [['agent_token.write'], true, true],
