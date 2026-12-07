@@ -7,6 +7,9 @@ namespace PhrameCms\User\Operation;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Security\RbacPolicyEnforcer;
 
 /**
  * @internal
@@ -188,5 +191,88 @@ final class OperationSupport
             ]),
             $message,
         );
+    }
+
+    /**
+     * @param list<string> $permissions
+     */
+    public static function permissionsGrant(array $permissions, string $requiredPermission): bool
+    {
+        foreach ($permissions as $granted) {
+            if (RbacPolicyEnforcer::matchesPermission($granted, $requiredPermission)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns true when removing `$requiredPermission` from `$targetRoleId` would leave
+     * zero active users with any role granting `$requiredPermission`, while at least one
+     * active user currently relies on `$targetRoleId` for it.
+     */
+    public static function wouldLockOutActiveRolePermission(
+        RoleRepositoryInterface $roles,
+        UserRepositoryInterface $users,
+        string $targetRoleId,
+        string $requiredPermission,
+    ): bool {
+        /** @var array<string, true> $otherPrivilegedRoleIds */
+        $otherPrivilegedRoleIds = [];
+        $offset = 0;
+
+        while (true) {
+            $batch = $roles->list(self::MAX_LIMIT, $offset);
+            foreach ($batch as $candidateRole) {
+                if (
+                    $candidateRole->id !== $targetRoleId
+                    && self::permissionsGrant($candidateRole->permissions, $requiredPermission)
+                ) {
+                    $otherPrivilegedRoleIds[$candidateRole->id] = true;
+                }
+            }
+
+            if (count($batch) < self::MAX_LIMIT) {
+                break;
+            }
+
+            $offset += self::MAX_LIMIT;
+        }
+
+        $targetUsedByActiveUser = false;
+        $otherPrivilegedRoleUsedByActiveUser = false;
+        $offset = 0;
+
+        while (true) {
+            $batch = $users->list(self::MAX_LIMIT, $offset);
+            foreach ($batch as $user) {
+                if (!$user->active) {
+                    continue;
+                }
+
+                foreach ($user->roleIds as $assignedRoleId) {
+                    if ($assignedRoleId === $targetRoleId) {
+                        $targetUsedByActiveUser = true;
+                    }
+
+                    if (isset($otherPrivilegedRoleIds[$assignedRoleId])) {
+                        $otherPrivilegedRoleUsedByActiveUser = true;
+                    }
+                }
+
+                if ($otherPrivilegedRoleUsedByActiveUser) {
+                    return false;
+                }
+            }
+
+            if (count($batch) < self::MAX_LIMIT) {
+                break;
+            }
+
+            $offset += self::MAX_LIMIT;
+        }
+
+        return $targetUsedByActiveUser;
     }
 }

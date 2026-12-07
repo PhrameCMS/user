@@ -258,4 +258,22 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
         self::assertNotNull($updated);
         self::assertSame(['entity.content.article.read_published'], $updated->permissions);
     }
+
+    public function testRoleDeleteAndCountAssignedUsers(): void
+    {
+        $now = new DateTimeImmutable('2026-12-07T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->roles->save(new Role('role-temp', 'temp', 'Temp', ['entity.read']));
+        self::assertSame(0, $this->roles->countAssignedUsers('role-temp'));
+
+        $this->users->save(new User('usr-1', 'u1', 'u1@example.com', true, ['role-temp'], $now, $now));
+        $this->users->save(new User('usr-2', 'u2', 'u2@example.com', false, ['role-temp'], $now, $now));
+        self::assertSame(2, $this->roles->countAssignedUsers('role-temp'));
+
+        $this->users->revokeRole('usr-1', 'role-temp');
+        $this->users->revokeRole('usr-2', 'role-temp');
+        self::assertSame(0, $this->roles->countAssignedUsers('role-temp'));
+
+        $this->roles->delete('role-temp');
+        self::assertNull($this->roles->findById('role-temp'));
+    }
 }

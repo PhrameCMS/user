@@ -47,6 +47,19 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         $this->assertAllowedWithResolvedPermissions($actor, $operation, $requiredPermissions, $context);
     }
 
+    public static function isValidPermission(string $permission): bool
+    {
+        if ($permission === '*') {
+            return true;
+        }
+
+        if (str_ends_with($permission, '.*')) {
+            return self::isValidPermissionSegments(substr($permission, 0, -2));
+        }
+
+        return self::isValidPermissionSegments($permission);
+    }
+
     /**
      * Checks whether a granted permission pattern satisfies a concrete required permission.
      *

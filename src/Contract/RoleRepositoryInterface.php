@@ -14,6 +14,10 @@ interface RoleRepositoryInterface
 
     public function save(Role $role): void;
 
+    public function delete(string $id): void;
+
+    public function countAssignedUsers(string $roleId): int;
+
     /**
      * @return list<Role>
      */

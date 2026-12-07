@@ -74,6 +74,22 @@ final readonly class DatabaseRoleRepository implements RoleRepositoryInterface
         }
     }
 
+    public function delete(string $id): void
+    {
+        $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_ROLES)
+            ->where('id', '=', $id)
+            ->delete();
+    }
+
+    public function countAssignedUsers(string $roleId): int
+    {
+        return $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_USER_ROLES)
+            ->where('role_id', '=', $roleId)
+            ->count();
+    }
+
     /**
      * @return list<Role>
      * @throws UserException
