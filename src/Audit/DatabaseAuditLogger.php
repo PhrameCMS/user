@@ -10,8 +10,11 @@ use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Contract\QueryBuilderInterface;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\AuditQuery;
+use PhrameCms\User\Model\AuditQueryResult;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 
 final readonly class DatabaseAuditLogger implements AuditLoggerInterface, AuditRepositoryInterface
@@ -73,21 +76,34 @@ final readonly class DatabaseAuditLogger implements AuditLoggerInterface, AuditR
             return [];
         }
 
-        $query = $this->connection->query()
-            ->table(UserSchemaInstaller::TABLE_AUDIT_LOG);
+        return $this->query(new AuditQuery(
+            limit: $limit,
+            actorId: $actorId,
+            operation: $operation,
+        ))->records;
+    }
 
-        if ($actorId !== null) {
-            $query->where('actor_id', '=', $actorId);
+    /**
+     * @throws UserException
+     */
+    public function query(AuditQuery $query): AuditQueryResult
+    {
+        $total = $this->buildFilteredQuery($query)->count();
+
+        if ($query->limit === 0) {
+            return new AuditQueryResult(
+                records: [],
+                total: $total,
+                limit: 0,
+                offset: $query->offset,
+            );
         }
 
-        if ($operation !== null) {
-            $query->where('operation', '=', $operation);
-        }
-
-        $rows = $query
+        $rows = $this->buildFilteredQuery($query)
             ->orderBy('occurred_at', 'DESC')
             ->orderBy('seq', 'DESC')
-            ->limit($limit)
+            ->limit($query->limit)
+            ->offset($query->offset)
             ->get();
 
         $records = [];
@@ -95,7 +111,44 @@ final readonly class DatabaseAuditLogger implements AuditLoggerInterface, AuditR
             $records[] = $this->hydrateRecord($row);
         }
 
-        return $records;
+        return new AuditQueryResult(
+            records: $records,
+            total: $total,
+            limit: $query->limit,
+            offset: $query->offset,
+        );
+    }
+
+    private function buildFilteredQuery(AuditQuery $query): QueryBuilderInterface
+    {
+        $builder = $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_AUDIT_LOG);
+
+        if ($query->actorId !== null) {
+            $builder->andWhere('actor_id', '=', $query->actorId);
+        }
+
+        if ($query->actorType !== null) {
+            $builder->andWhere('actor_type', '=', $query->actorType->value);
+        }
+
+        if ($query->operation !== null) {
+            $builder->andWhere('operation', '=', $query->operation);
+        }
+
+        if ($query->success !== null) {
+            $builder->andWhere('success', '=', $query->success);
+        }
+
+        if ($query->correlationId !== null) {
+            $builder->andWhere('correlation_id', '=', $query->correlationId);
+        }
+
+        foreach ($query->excludeOperations as $excludedOperation) {
+            $builder->andWhere('operation', '!=', $excludedOperation);
+        }
+
+        return $builder;
     }
 
     /**

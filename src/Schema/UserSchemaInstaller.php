@@ -163,7 +163,9 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
                 $table->uniqueIndex(['id'], 'uniq_phrame_audit_log_id');
                 $table->index(['occurred_at'], 'idx_phrame_audit_log_occurred_at');
                 $table->index(['actor_id'], 'idx_phrame_audit_log_actor_id');
+                $table->index(['actor_type'], 'idx_phrame_audit_log_actor_type');
                 $table->index(['operation'], 'idx_phrame_audit_log_operation');
+                $table->index(['correlation_id'], 'idx_phrame_audit_log_correlation_id');
             });
         }
 

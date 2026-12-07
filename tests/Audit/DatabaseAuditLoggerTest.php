@@ -13,6 +13,8 @@ use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\AuditQuery;
+use PhrameCms\User\Model\AuditQueryResult;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -266,5 +268,207 @@ final class DatabaseAuditLoggerTest extends TestCase
     {
         $this->expectException(UserException::class);
         $this->logger->recent(limit: -1);
+    }
+
+    public function testAuditQueryAndResultValidation(): void
+    {
+        $query = new AuditQuery(excludeOperations: ['config.get', 'config.get', 'user.list']);
+        self::assertSame(['config.get', 'user.list'], $query->excludeOperations);
+        self::assertSame(50, $query->limit);
+        self::assertSame(0, $query->offset);
+
+        $invalidConstructors = [
+            static fn(): AuditQuery => new AuditQuery(limit: -1),
+            static fn(): AuditQuery => new AuditQuery(offset: -1),
+            static fn(): AuditQuery => new AuditQuery(excludeOperations: ['']),
+            static fn(): AuditQuery => new AuditQuery(excludeOperations: ['   ']),
+            static fn(): AuditQueryResult => new AuditQueryResult([], total: -1, limit: 10, offset: 0),
+            static fn(): AuditQueryResult => new AuditQueryResult([], total: 0, limit: -1, offset: 0),
+            static fn(): AuditQueryResult => new AuditQueryResult([], total: 0, limit: 10, offset: -1),
+        ];
+
+        foreach ($invalidConstructors as $factory) {
+            try {
+                $factory();
+                self::fail('Expected UserException for invalid AuditQuery/AuditQueryResult argument.');
+            } catch (UserException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testQueryFiltersPaginationTotalAndNoiseExclusion(): void
+    {
+        $base = new DateTimeImmutable('2026-12-07T10:00:00+00:00', new DateTimeZone('UTC'));
+
+        $this->logger->append(new AuditRecord(
+            id: 'aud-h-ok',
+            occurredAt: $base,
+            actorId: 'usr-1',
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: 'sess-1',
+            operation: 'config.get',
+            target: 'site.settings',
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-req-1',
+        ));
+        $this->logger->append(new AuditRecord(
+            id: 'aud-h-fail',
+            occurredAt: $base->modify('+1 minute'),
+            actorId: 'usr-2',
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: 'sess-2',
+            operation: 'user.create',
+            target: null,
+            dryRun: false,
+            success: false,
+            correlationId: 'corr-req-2',
+        ));
+        $this->logger->append(new AuditRecord(
+            id: 'aud-a-ok',
+            occurredAt: $base->modify('+2 minutes'),
+            actorId: 'tok-1',
+            actorType: ActorType::Agent,
+            onBehalfOf: 'usr-1',
+            sessionId: 'mcp-1',
+            operation: 'entity.create',
+            target: 'node-1',
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-req-1',
+        ));
+        $this->logger->append(new AuditRecord(
+            id: 'aud-a-fail',
+            occurredAt: $base->modify('+3 minutes'),
+            actorId: 'tok-1',
+            actorType: ActorType::Agent,
+            onBehalfOf: 'usr-1',
+            sessionId: 'mcp-1',
+            operation: 'role.create',
+            target: null,
+            dryRun: false,
+            success: false,
+            correlationId: 'corr-req-3',
+        ));
+        $this->logger->append(new AuditRecord(
+            id: 'aud-s-ok',
+            occurredAt: $base->modify('+4 minutes'),
+            actorId: 'system',
+            actorType: ActorType::System,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'user.list',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: null,
+        ));
+
+        // Filter by actorType
+        $agents = $this->logger->query(new AuditQuery(actorType: ActorType::Agent));
+        self::assertSame(2, $agents->total);
+        self::assertSame(['aud-a-fail', 'aud-a-ok'], array_map(static fn(AuditRecord $r): string => $r->id, $agents->records));
+
+        $systems = $this->logger->query(new AuditQuery(actorType: ActorType::System));
+        self::assertSame(1, $systems->total);
+        self::assertSame(['aud-s-ok'], array_map(static fn(AuditRecord $r): string => $r->id, $systems->records));
+
+        // Filter by success
+        $denied = $this->logger->query(new AuditQuery(success: false));
+        self::assertSame(2, $denied->total);
+        self::assertSame(['aud-a-fail', 'aud-h-fail'], array_map(static fn(AuditRecord $r): string => $r->id, $denied->records));
+
+        $succeeded = $this->logger->query(new AuditQuery(success: true));
+        self::assertSame(3, $succeeded->total);
+        self::assertSame(['aud-s-ok', 'aud-a-ok', 'aud-h-ok'], array_map(static fn(AuditRecord $r): string => $r->id, $succeeded->records));
+
+        // Filter by correlationId
+        $byCorr = $this->logger->query(new AuditQuery(correlationId: 'corr-req-1'));
+        self::assertSame(2, $byCorr->total);
+        self::assertSame(['aud-a-ok', 'aud-h-ok'], array_map(static fn(AuditRecord $r): string => $r->id, $byCorr->records));
+
+        // Filter by excludeOperations
+        $denoised = $this->logger->query(new AuditQuery(excludeOperations: ['config.get', 'user.list']));
+        self::assertSame(3, $denoised->total);
+        self::assertSame(['aud-a-fail', 'aud-a-ok', 'aud-h-fail'], array_map(static fn(AuditRecord $r): string => $r->id, $denoised->records));
+
+        // Combined filters
+        $combined = $this->logger->query(new AuditQuery(
+            actorId: 'tok-1',
+            actorType: ActorType::Agent,
+            success: false,
+            correlationId: 'corr-req-3',
+            excludeOperations: ['config.get'],
+        ));
+        self::assertSame(1, $combined->total);
+        self::assertSame(['aud-a-fail'], array_map(static fn(AuditRecord $r): string => $r->id, $combined->records));
+
+        // Pagination with limit, offset, total, and limit = 0
+        $page1 = $this->logger->query(new AuditQuery(limit: 2, offset: 0));
+        self::assertSame(5, $page1->total);
+        self::assertSame(2, $page1->limit);
+        self::assertSame(0, $page1->offset);
+        self::assertSame(['aud-s-ok', 'aud-a-fail'], array_map(static fn(AuditRecord $r): string => $r->id, $page1->records));
+
+        $page2 = $this->logger->query(new AuditQuery(limit: 2, offset: 2));
+        self::assertSame(5, $page2->total);
+        self::assertSame(2, $page2->limit);
+        self::assertSame(2, $page2->offset);
+        self::assertSame(['aud-a-ok', 'aud-h-fail'], array_map(static fn(AuditRecord $r): string => $r->id, $page2->records));
+
+        $pagePastEnd = $this->logger->query(new AuditQuery(limit: 2, offset: 10));
+        self::assertSame(5, $pagePastEnd->total);
+        self::assertSame([], $pagePastEnd->records);
+
+        $countOnly = $this->logger->query(new AuditQuery(limit: 0, offset: 1, actorType: ActorType::Agent));
+        self::assertSame(2, $countOnly->total);
+        self::assertSame(0, $countOnly->limit);
+        self::assertSame(1, $countOnly->offset);
+        self::assertSame([], $countOnly->records);
+    }
+
+    public function testServerSideFiltersPreventReadNoiseCrowdingOutAgentMutations(): void
+    {
+        $base = new DateTimeImmutable('2026-12-07T08:00:00+00:00', new DateTimeZone('UTC'));
+
+        $this->logger->append(new AuditRecord(
+            id: 'aud-old-agent',
+            occurredAt: $base,
+            actorId: 'tok-agent',
+            actorType: ActorType::Agent,
+            onBehalfOf: 'usr-1',
+            sessionId: 'mcp-1',
+            operation: 'entity.create',
+            target: 'node-42',
+            dryRun: false,
+            success: true,
+        ));
+
+        for ($i = 1; $i <= 210; $i++) {
+            $this->logger->append(new AuditRecord(
+                id: 'aud-read-' . $i,
+                occurredAt: $base->modify(sprintf('+%d seconds', $i)),
+                actorId: 'usr-admin',
+                actorType: ActorType::Human,
+                onBehalfOf: null,
+                sessionId: 'sess-admin',
+                operation: $i % 2 === 0 ? 'config.get' : 'user.list',
+                target: null,
+                dryRun: false,
+                success: true,
+            ));
+        }
+
+        // Unfiltered 200-row window would miss the older agent mutation, but server-side filtering finds it directly
+        $agentResult = $this->logger->query(new AuditQuery(limit: 10, actorType: ActorType::Agent));
+        self::assertSame(1, $agentResult->total);
+        self::assertSame(['aud-old-agent'], array_map(static fn(AuditRecord $r): string => $r->id, $agentResult->records));
+
+        $denoisedResult = $this->logger->query(new AuditQuery(limit: 10, excludeOperations: ['config.get', 'user.list']));
+        self::assertSame(1, $denoisedResult->total);
+        self::assertSame(['aud-old-agent'], array_map(static fn(AuditRecord $r): string => $r->id, $denoisedResult->records));
     }
 }
