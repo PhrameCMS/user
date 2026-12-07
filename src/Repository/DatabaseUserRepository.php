@@ -74,6 +74,22 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
         return $this->hydrateUser($row, $this->fetchRoleIds($userId));
     }
 
+    public function findByEmail(string $email): ?User
+    {
+        $row = $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_USERS)
+            ->where('email', '=', $email)
+            ->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        $userId = self::requireString($row, 'id');
+
+        return $this->hydrateUser($row, $this->fetchRoleIds($userId));
+    }
+
     /**
      * @throws DuplicateUserException
      */

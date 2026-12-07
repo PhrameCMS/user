@@ -682,6 +682,11 @@ final class RbacPolicyEnforcerTest extends TestCase
                 return $this->inner->findByUsername($username);
             }
 
+            public function findByEmail(string $email): ?User
+            {
+                return $this->inner->findByEmail($email);
+            }
+
             public function list(int $limit = 50, int $offset = 0): array
             {
                 return $this->inner->list($limit, $offset);
@@ -797,6 +802,11 @@ final class RbacPolicyEnforcerTest extends TestCase
             public function findByUsername(string $username): ?User
             {
                 return $this->inner->findByUsername($username);
+            }
+
+            public function findByEmail(string $email): ?User
+            {
+                return $this->inner->findByEmail($email);
             }
 
             public function list(int $limit = 50, int $offset = 0): array
