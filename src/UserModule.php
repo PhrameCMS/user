@@ -47,6 +47,7 @@ use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\ActorLabelResolver;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
@@ -175,6 +176,14 @@ final readonly class UserModule implements ModuleInterface
             ),
         );
         $builder->alias(OneTimeLoginManagerInterface::class, OneTimeLoginManager::class);
+
+        $builder->singleton(
+            ActorLabelResolver::class,
+            static fn(ContainerInterface $container): ActorLabelResolver => new ActorLabelResolver(
+                userRepository: self::resolveTypedService($container, UserRepositoryInterface::class),
+                agentTokenRepository: self::resolveTypedService($container, AgentTokenRepositoryInterface::class),
+            ),
+        );
 
         if (class_exists(HttpKernel::class)) {
             $builder->singleton(
