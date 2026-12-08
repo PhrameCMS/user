@@ -51,6 +51,7 @@ use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\ActorLabelResolver;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\AuthenticatedActor;
@@ -101,6 +102,7 @@ final class UserModuleTest extends TestCase
         self::assertInstanceOf(AgentTokenManager::class, $container->get(TokenAuthenticatorInterface::class));
         self::assertInstanceOf(SessionManager::class, $container->get(SessionAuthenticatorInterface::class));
         self::assertInstanceOf(OneTimeLoginManager::class, $container->get(OneTimeLoginManagerInterface::class));
+        self::assertInstanceOf(ActorLabelResolver::class, $container->get(ActorLabelResolver::class));
 
         foreach ([
             UserSchemaInstaller::TABLE_USERS,
