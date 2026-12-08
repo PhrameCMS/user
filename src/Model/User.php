@@ -27,6 +27,11 @@ final readonly class User implements DisplayableInterface, JsonSerializable
         private ?string $passwordHash = null,
     ) {}
 
+    public static function normalizeEmail(string $email): string
+    {
+        return strtolower(trim($email));
+    }
+
     public function displayLabel(): string
     {
         $username = trim($this->username);

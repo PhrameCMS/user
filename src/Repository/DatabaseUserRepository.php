@@ -76,9 +76,11 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
 
     public function findByEmail(string $email): ?User
     {
+        $normalizedEmail = User::normalizeEmail($email);
+
         $row = $this->connection->query()
             ->table(UserSchemaInstaller::TABLE_USERS)
-            ->where('email', '=', $email)
+            ->where('email', '=', $normalizedEmail)
             ->first();
 
         if ($row === null) {
@@ -95,6 +97,8 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
      */
     public function save(User $user): void
     {
+        $normalizedEmail = User::normalizeEmail($user->email);
+
         $existingByUsername = $this->connection->query()
             ->table(UserSchemaInstaller::TABLE_USERS)
             ->select('id')
@@ -108,16 +112,29 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
             ));
         }
 
+        $existingByEmail = $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_USERS)
+            ->select('id')
+            ->where('email', '=', $normalizedEmail)
+            ->first();
+
+        if ($existingByEmail !== null && self::requireString($existingByEmail, 'id') !== $user->id) {
+            throw new DuplicateUserException(sprintf(
+                'A user with email "%s" already exists.',
+                $normalizedEmail,
+            ));
+        }
+
         $payload = [
             'username' => $user->username,
-            'email' => $user->email,
+            'email' => $normalizedEmail,
             'password_hash' => $user->passwordHash(),
             'active' => $user->active,
             'created_at' => self::formatDateTime($user->createdAt),
             'updated_at' => self::formatDateTime($user->updatedAt),
         ];
 
-        $this->connection->transactional(function (ConnectionInterface $conn) use ($user, $payload): void {
+        $this->connection->transactional(function (ConnectionInterface $conn) use ($user, $payload, $normalizedEmail): void {
             $existing = $conn->query()
                 ->table(UserSchemaInstaller::TABLE_USERS)
                 ->select('id')
@@ -137,7 +154,7 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
                 }
             } catch (UniqueConstraintViolationException $e) {
                 throw new DuplicateUserException(
-                    sprintf('A user with username "%s" already exists.', $user->username),
+                    sprintf('A user with username "%s" or email "%s" already exists.', $user->username, $normalizedEmail),
                     0,
                     $e,
                 );

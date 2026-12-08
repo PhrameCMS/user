@@ -185,31 +185,46 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         self::assertFalse($reactivated->data['sessions_revoked']);
         self::assertTrue($users->findById('usr-bob')?->active);
 
-        // 5. Updating only email keeps active status and does not revoke sessions
+        // 5. Updating only email normalizes mixed-case email, keeps active status, and does not revoke sessions
         $bobSession2 = $sessionAuth->loginWithPassword('bob', 'bob-secret-123', ttlSeconds: 3600);
         $emailOnly = $bus->execute(new OperationRequest(
             operation: 'user.update',
             input: [
                 'user_id' => 'usr-bob',
-                'email' => 'bob.final@example.com',
+                'email' => '  Bob.Final@Example.COM  ',
             ],
             context: new ExecutionContext($adminActor, 'corr-upd-email-only'),
         ));
         self::assertTrue($emailOnly->data['updated']);
         self::assertFalse($emailOnly->data['sessions_revoked']);
+        self::assertSame('bob.final@example.com', $users->findById('usr-bob')->email);
         self::assertSame('usr-bob', $sessionAuth->authenticate($bobSession2->plaintextToken)->actor->id());
 
-        // 6. Duplicate email rejected with DuplicateUserException
-        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $adminActor): void {
-            $bus->execute(new OperationRequest(
-                operation: 'user.update',
-                input: [
-                    'user_id' => 'usr-bob',
-                    'email' => 'admin@example.com',
-                ],
-                context: new ExecutionContext($adminActor, 'corr-upd-dup-email'),
-            ));
-        });
+        // 5b. Updating same user's email with only case differences is a clean no-op
+        $caseOnlyNoop = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: [
+                'user_id' => 'usr-bob',
+                'email' => 'BOB.FINAL@EXAMPLE.COM',
+            ],
+            context: new ExecutionContext($adminActor, 'corr-upd-email-case-noop'),
+        ));
+        self::assertFalse($caseOnlyNoop->data['updated']);
+        self::assertSame($caseOnlyNoop->beforeHash, $caseOnlyNoop->afterHash);
+
+        // 6. Duplicate email (exact and case-variant) rejected with DuplicateUserException on dry-run and live
+        foreach ([['admin@example.com', false], ['Admin@example.com', true], ['Admin@example.com', false]] as [$candidateEmail, $dryRun]) {
+            $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $adminActor, $candidateEmail, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    operation: 'user.update',
+                    input: [
+                        'user_id' => 'usr-bob',
+                        'email' => $candidateEmail,
+                    ],
+                    context: new ExecutionContext($adminActor, 'corr-upd-dup-email-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
+        }
 
         // Audit records captured both dry-run and live executions
         $records = $audits->recent(limit: 20, operation: 'user.update');
@@ -536,14 +551,32 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
 
         $bus->execute(new OperationRequest(
             'user.update',
-            ['user_id' => 'usr-alice', 'email' => 'alice.new@example.com', 'active' => false],
+            ['user_id' => 'usr-alice', 'email' => '  Alice.New@Example.COM  ', 'active' => false],
             new ExecutionContext($admin, 'corr-sql-upd'),
         ));
 
-        $reloaded = $users->findByEmail('alice.new@example.com');
+        $reloaded = $users->findByEmail('ALICE.NEW@example.com');
         self::assertNotNull($reloaded);
         self::assertSame('usr-alice', $reloaded->id);
+        self::assertSame('alice.new@example.com', $reloaded->email);
         self::assertFalse($reloaded->active);
+
+        // Case-insensitive email collision on SQLite for both user.create and user.update
+        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.create',
+                ['username' => 'admin_clone', 'email' => 'Admin@example.com'],
+                new ExecutionContext($admin, 'corr-sql-create-dup-email'),
+            ));
+        });
+
+        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                'user.update',
+                ['user_id' => 'usr-alice', 'email' => 'Admin@example.com'],
+                new ExecutionContext($admin, 'corr-sql-update-dup-email'),
+            ));
+        });
 
         $this->assertThrows(TokenRevokedException::class, static function () use ($sessionAuth, $session): void {
             $sessionAuth->authenticate($session->plaintextToken);

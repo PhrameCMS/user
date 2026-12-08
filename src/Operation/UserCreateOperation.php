@@ -71,7 +71,7 @@ final readonly class UserCreateOperation implements OperationInterface
     public function execute(array $input, ExecutionContext $context): OperationResult
     {
         $username = trim(OperationSupport::requireNonEmptyString($input, 'username'));
-        $email = trim(OperationSupport::requireNonEmptyString($input, 'email'));
+        $email = User::normalizeEmail(OperationSupport::requireNonEmptyString($input, 'email'));
 
         if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             throw OperationSupport::validationError('/email', 'Email address is not valid.', 'format');
@@ -105,6 +105,10 @@ final readonly class UserCreateOperation implements OperationInterface
 
         if ($this->users->findByUsername($username) !== null) {
             throw new DuplicateUserException(sprintf('A user with username "%s" already exists.', $username));
+        }
+
+        if ($this->users->findByEmail($email) !== null) {
+            throw new DuplicateUserException(sprintf('A user with email "%s" already exists.', $email));
         }
 
         $passwordHash = null;

@@ -118,6 +118,46 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
         $this->users->save(new User('usr-2', 'alice', 'bob@example.com', true, [], $now, $now));
     }
 
+    public function testEmailNormalizationCaseInsensitiveLookupAndDuplicateRejection(): void
+    {
+        $now = new DateTimeImmutable('2026-12-08T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->users->save(new User('usr-1', 'admin', '  Admin@Example.COM  ', true, [], $now, $now));
+        $this->users->save(new User('usr-2', 'bob', 'bob@example.com', true, [], $now, $now));
+
+        // Stored email is canonical lowercase and trimmed.
+        $loaded = $this->users->findById('usr-1');
+        self::assertNotNull($loaded);
+        self::assertSame('admin@example.com', $loaded->email);
+
+        // Case-insensitive lookup works with mixed case and surrounding whitespace.
+        self::assertSame('usr-1', $this->users->findByEmail('admin@example.com')?->id);
+        self::assertSame('usr-1', $this->users->findByEmail('Admin@example.com')?->id);
+        self::assertSame('usr-1', $this->users->findByEmail('  ADMIN@EXAMPLE.COM  ')?->id);
+
+        // Updating the same user with a different-cased copy of its own email succeeds.
+        $this->users->save(new User('usr-1', 'admin', 'ADMIN@Example.com', true, [], $now, $now));
+        self::assertSame('admin@example.com', $this->users->findById('usr-1')?->email);
+
+        // Inserting a different user with a case-colliding email fails with DuplicateUserException.
+        try {
+            $this->users->save(new User('usr-3', 'charlie', 'Admin@example.com', true, [], $now, $now));
+            self::fail('Expected DuplicateUserException on case-insensitive duplicate email insert.');
+        } catch (DuplicateUserException $e) {
+            self::assertStringContainsString('admin@example.com', $e->getMessage());
+        }
+
+        // Updating another user to a case-colliding email fails with DuplicateUserException.
+        try {
+            $this->users->save(new User('usr-2', 'bob', 'ADMIN@example.com', true, [], $now, $now));
+            self::fail('Expected DuplicateUserException on case-insensitive duplicate email update.');
+        } catch (DuplicateUserException $e) {
+            self::assertStringContainsString('admin@example.com', $e->getMessage());
+        }
+
+        // Bob's original email remains unchanged after rejected collision.
+        self::assertSame('bob@example.com', $this->users->findById('usr-2')?->email);
+    }
+
     public function testUpdateAssignRevokeRoleAndPagination(): void
     {
         // Listing on empty table returns []

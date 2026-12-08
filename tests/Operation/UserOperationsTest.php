@@ -501,6 +501,38 @@ final class UserOperationsTest extends TestCase
             ));
         });
 
+        // Duplicate email (case-insensitive) rejected on both dry-run and live user.create
+        foreach ([true, false] as $dryRun) {
+            $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    'user.create',
+                    ['username' => 'alice_dup_email', 'email' => '  Alice@Example.COM  '],
+                    new ExecutionContext($admin, 'c-dup-email-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
+        }
+
+        // Mixed-case email is canonicalized to lowercase on user.create (dry-run and live)
+        $mixedDry = $bus->execute(new OperationRequest(
+            'user.create',
+            ['username' => 'mixed_case', 'email' => '  Mixed.Case@Example.COM  '],
+            new ExecutionContext($admin, 'c-mixed-email-dry', dryRun: true),
+        ));
+        /** @var array{email: string} $mixedDryUser */
+        $mixedDryUser = $mixedDry->data['user'];
+        self::assertSame('mixed.case@example.com', $mixedDryUser['email']);
+
+        $mixedLive = $bus->execute(new OperationRequest(
+            'user.create',
+            ['username' => 'mixed_case', 'email' => '  Mixed.Case@Example.COM  '],
+            new ExecutionContext($admin, 'c-mixed-email-live'),
+        ));
+        /** @var array{email: string} $mixedLiveUser */
+        $mixedLiveUser = $mixedLive->data['user'];
+        self::assertSame('mixed.case@example.com', $mixedLiveUser['email']);
+        $usersRepo = $this->getService($container, UserRepositoryInterface::class);
+        self::assertSame('mixed.case@example.com', $usersRepo->findByEmail('MIXED.CASE@EXAMPLE.COM')?->email);
+
         // user.assign_role missing user / missing role
         $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
             $bus->execute(new OperationRequest(
