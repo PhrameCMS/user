@@ -92,4 +92,10 @@ final class UserModelTest extends TestCase
         $whitespace = new User('usr-4', "  \t\n ", 'ws@example.com', true, [], $now, $now);
         self::assertSame('usr-4', $whitespace->displayLabel());
     }
+
+    public function testNormalizeEmailTrimsAndLowercases(): void
+    {
+        self::assertSame('admin@example.com', User::normalizeEmail('  Admin@Example.COM  '));
+        self::assertSame('user+tag@sub.example.org', User::normalizeEmail(" \tUser+Tag@Sub.Example.ORG\n"));
+    }
 }

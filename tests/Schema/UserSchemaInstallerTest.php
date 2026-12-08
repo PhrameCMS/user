@@ -6,6 +6,7 @@ namespace PhrameCms\User\Tests\Schema;
 
 use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\UserModule;
@@ -86,6 +87,32 @@ final class UserSchemaInstallerTest extends TestCase
             $installer->install();
             self::assertTrue($installer->isInstalled(), sprintf('Expected isInstalled() to be true after recreating "%s".', $table));
         }
+
+        // Users table must enforce unique index on email at the storage layer.
+        $connection->query()->table(UserSchemaInstaller::TABLE_USERS)->insert([
+            'id' => 'usr-uniq-1',
+            'username' => 'u1',
+            'email' => 'admin@example.com',
+            'password_hash' => null,
+            'active' => true,
+            'created_at' => '2026-12-08 00:00:00',
+            'updated_at' => '2026-12-08 00:00:00',
+        ]);
+        $duplicateEmailBlocked = false;
+        try {
+            $connection->query()->table(UserSchemaInstaller::TABLE_USERS)->insert([
+                'id' => 'usr-uniq-2',
+                'username' => 'u2',
+                'email' => 'admin@example.com',
+                'password_hash' => null,
+                'active' => true,
+                'created_at' => '2026-12-08 00:00:00',
+                'updated_at' => '2026-12-08 00:00:00',
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            $duplicateEmailBlocked = true;
+        }
+        self::assertTrue($duplicateEmailBlocked, 'Expected uniq_phrame_users_email unique index to reject duplicate emails.');
     }
 
     public function testIdempotentExecutionViaSchemaInstallRunner(): void

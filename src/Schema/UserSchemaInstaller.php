@@ -84,7 +84,7 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
                 $table->column('updated_at', ColumnType::DateTime);
                 $table->primaryKey('id');
                 $table->uniqueIndex(['username'], 'uniq_phrame_users_username');
-                $table->index(['email'], 'idx_phrame_users_email');
+                $table->uniqueIndex(['email'], 'uniq_phrame_users_email');
             });
         }
 

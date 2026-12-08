@@ -84,7 +84,7 @@ final readonly class UserUpdateOperation implements OperationInterface
 
         $email = null;
         if ($hasEmail) {
-            $email = trim(OperationSupport::requireNonEmptyString($input, 'email'));
+            $email = User::normalizeEmail(OperationSupport::requireNonEmptyString($input, 'email'));
             if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
                 throw OperationSupport::validationError('/email', 'Email address is not valid.', 'format');
             }

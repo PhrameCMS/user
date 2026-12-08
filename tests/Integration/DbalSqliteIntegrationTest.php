@@ -10,6 +10,7 @@ use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\DbalConnection;
+use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\TokenExpiredException;
@@ -268,5 +269,56 @@ final class DbalSqliteIntegrationTest extends TestCase
         // Backward compatibility with recent()
         $recent = $audit->recent(limit: 2, actorId: 'tok-1');
         self::assertSame(['sql-3', 'sql-2'], array_map(static fn(AuditRecord $r): string => $r->id, $recent));
+    }
+
+    public function testCaseInsensitiveEmailUniquenessAndSchemaConstraintOnSqlite(): void
+    {
+        $users = new DatabaseUserRepository($this->connection);
+        $now = new DateTimeImmutable('2026-12-08T12:00:00+00:00', new DateTimeZone('UTC'));
+
+        $users->save(new User('usr-admin', 'admin', '  Admin@Example.COM  ', true, [], $now, $now));
+        $users->save(new User('usr-bob', 'bob', 'bob@example.com', true, [], $now, $now));
+
+        $reloaded = $users->findById('usr-admin');
+        self::assertNotNull($reloaded);
+        self::assertSame('admin@example.com', $reloaded->email);
+
+        self::assertSame('usr-admin', $users->findByEmail('Admin@example.com')?->id);
+        self::assertSame('usr-admin', $users->findByEmail('ADMIN@EXAMPLE.COM')?->id);
+
+        // Insert collision (Admin@example.com vs admin@example.com)
+        $insertCollided = false;
+        try {
+            $users->save(new User('usr-dup', 'dup', 'Admin@example.com', true, [], $now, $now));
+        } catch (DuplicateUserException $e) {
+            $insertCollided = str_contains($e->getMessage(), 'admin@example.com');
+        }
+        self::assertTrue($insertCollided);
+
+        // Update collision (bob -> Admin@example.com)
+        $updateCollided = false;
+        try {
+            $users->save(new User('usr-bob', 'bob', 'Admin@example.com', true, [], $now, $now));
+        } catch (DuplicateUserException $e) {
+            $updateCollided = str_contains($e->getMessage(), 'admin@example.com');
+        }
+        self::assertTrue($updateCollided);
+
+        // Database-level unique index enforces uniqueness even on direct SQLite inserts.
+        $dbUniqueViolated = false;
+        try {
+            $this->connection->query()->table(UserSchemaInstaller::TABLE_USERS)->insert([
+                'id' => 'usr-raw-dup',
+                'username' => 'raw_dup',
+                'email' => 'admin@example.com',
+                'password_hash' => null,
+                'active' => true,
+                'created_at' => '2026-12-08 12:00:00',
+                'updated_at' => '2026-12-08 12:00:00',
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            $dbUniqueViolated = true;
+        }
+        self::assertTrue($dbUniqueViolated, 'Expected SQLite unique index uniq_phrame_users_email to reject duplicate email.');
     }
 }
