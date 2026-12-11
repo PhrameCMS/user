@@ -702,21 +702,25 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
             self::cachedPasswordHash($users, 'sqlite-alice-pw'),
         ));
 
-        $session = $sessionAuth->loginWithPassword('alice', 'sqlite-alice-pw', ttlSeconds: 3600);
+        $preResetSession = $sessionAuth->loginWithPassword('alice', 'sqlite-alice-pw', ttlSeconds: 3600);
         $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
 
-        // Password reset revokes pending OTL tokens on SQLite
+        // Password reset revokes existing sessions and pending OTL tokens on SQLite
         $preResetOtl = $otlManager->issue('usr-alice', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
         $bus->execute(new OperationRequest(
             'user.set_password',
             ['user_id' => 'usr-alice', 'password' => 'sqlite-alice-pw-2'],
             new ExecutionContext($admin, 'corr-sql-set-pw'),
         ));
+        $this->assertThrows(TokenRevokedException::class, static function () use ($sessionAuth, $preResetSession): void {
+            $sessionAuth->authenticate($preResetSession->plaintextToken);
+        });
         $this->assertThrows(TokenRevokedException::class, static function () use ($otlManager, $preResetOtl): void {
             $otlManager->redeem($preResetOtl->plaintextToken);
         });
 
-        // Deactivation revokes pending OTL tokens on SQLite and they stay revoked after reactivation
+        // Mint a fresh session and OTL token before deactivation so user.update revokes both on SQLite
+        $session = $sessionAuth->loginWithPassword('alice', 'sqlite-alice-pw-2', ttlSeconds: 3600);
         $preDeactivateOtl = $otlManager->issue('usr-alice', OneTimeLoginPurpose::PasswordReset, ttlSeconds: 3600);
 
         $bus->execute(new OperationRequest(
