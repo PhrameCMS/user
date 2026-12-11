@@ -301,11 +301,26 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
             self::assertStringContainsString('user.admin', $e->getMessage());
         }
 
-        // Once another active user holds user.admin as well, role-admin can drop wildcard without lockout
+        // Once another active user holds user.admin as well, stripping '*' from role-admin is STILL blocked
+        // because role-admin is the last active role granting super-admin wildcard '*' access
         $roles->save(new Role('role-user-admin', 'user_admin', 'User Admin', ['user.admin']));
         $users->save(new User('usr-uadmin-active', 'uadmin_active', 'ua@example.com', true, ['role-user-admin'], $now, $now));
 
-        // Stripping user.admin from the last active user.admin role (after role-admin drops '*') is also blocked
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-admin', 'permissions' => ['entity.read']],
+                context: new ExecutionContext($adminActor, 'corr-wildcard-lockout-block', dryRun: true),
+            ));
+            self::fail('Expected UserException when stripping last active wildcard "*" role.');
+        } catch (UserException $e) {
+            self::assertStringContainsString('wildcard "*"', $e->getMessage());
+        }
+
+        // Once a second active user holds another '*' role, role-admin can drop wildcard without lockout
+        $roles->save(new Role('role-super-backup', 'super_backup', 'Super Backup', ['*']));
+        $users->save(new User('usr-super-backup', 'super_backup', 'sb@example.com', true, ['role-super-backup'], $now, $now));
+
         $downgraded = $bus->execute(new OperationRequest(
             operation: 'role.update',
             input: ['role_id' => 'role-admin', 'permissions' => ['entity.read']],
@@ -313,6 +328,9 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
         ));
         self::assertTrue($downgraded->data['updated']);
         self::assertSame(['entity.read'], $roles->findById('role-admin')?->permissions);
+
+        // Deactivate backup super-admin so role-user-admin is the last active user.admin role; stripping user.admin is blocked
+        $users->save(new User('usr-super-backup', 'super_backup', 'sb@example.com', false, ['role-super-backup'], $now, $now));
 
         $superAgent = new AuthenticatedActor('tok-super', ActorType::Agent, scopes: ['*']);
         try {
@@ -541,11 +559,28 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
             }
         }
 
-        // 2. role.admin-only human CAN still update label-only on a role
+        // 2. role.admin-only human CANNOT update label-only on a role holding permissions they do not dominate,
+        //    but CAN update label-only on a role they DO dominate (e.g. role-radmin)
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanRadmin): void {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-editor', 'label' => 'Renamed Editor'],
+                context: new ExecutionContext($humanRadmin, 'corr-rupd-label-deny'),
+            ));
+        });
+
+        $radminLabelOnly = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-radmin', 'label' => 'Delegated Role Admin'],
+            context: new ExecutionContext($humanRadmin, 'corr-rupd-own-label-ok'),
+        ));
+        self::assertTrue($radminLabelOnly->data['updated']);
+        self::assertSame('Delegated Role Admin', $roles->findById('role-radmin')?->label);
+
         $labelOnly = $bus->execute(new OperationRequest(
             operation: 'role.update',
             input: ['role_id' => 'role-editor', 'label' => 'Renamed Editor'],
-            context: new ExecutionContext($humanRadmin, 'corr-rupd-label-ok'),
+            context: new ExecutionContext($humanEntRadmin, 'corr-rupd-label-ok'),
         ));
         self::assertTrue($labelOnly->data['updated']);
         self::assertSame('Renamed Editor', $roles->findById('role-editor')?->label);
@@ -580,6 +615,133 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
             new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-rupd-sys-ok'),
         );
         self::assertTrue($sysUpdate->data['updated']);
+    }
+
+    public function testRoleUpdateEnforcesCallerDominanceAndLastActiveWildcardLockout(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T10:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $now = $clock->now();
+
+        // Separate active roles already hold role.admin and user.admin, plus one active '*' super-admin role.
+        $roles->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $roles->save(new Role('role-super-inactive', 'super_inactive', 'Inactive Super', ['*']));
+        $roles->save(new Role('role-radmin', 'radmin', 'Role Admin', ['role.admin']));
+        $roles->save(new Role('role-uadmin', 'uadmin', 'User Admin', ['user.admin']));
+        $roles->save(new Role('role-entity-broad', 'entity_broad', 'Entity Broad', ['entity.*']));
+        $roles->save(new Role('role-content-editor', 'content_editor', 'Content Editor', ['entity.content.article.read']));
+
+        $users->save(new User('usr-super', 'super', 'super@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-super-inactive', 'super_inact', 'si@example.com', false, ['role-super-inactive'], $now, $now));
+        $users->save(new User('usr-radmin', 'radmin', 'ra@example.com', true, ['role-radmin'], $now, $now));
+        $users->save(new User('usr-uadmin', 'uadmin', 'ua@example.com', true, ['role-uadmin'], $now, $now));
+
+        $humanRadmin = new AuthenticatedActor('usr-radmin', ActorType::Human, roleIds: ['role-radmin']);
+        $agentRadmin = new AuthenticatedActor('tok-radmin', ActorType::Agent, scopes: ['role.admin']);
+        $scopedRadmin = new AuthenticatedActor('tok-scoped', ActorType::Agent, scopes: ['role.admin', 'entity.content.*']);
+        $superAdmin = new AuthenticatedActor('usr-super', ActorType::Human, roleIds: ['role-super']);
+        $systemActor = new AuthenticatedActor('system', ActorType::System);
+        $directUpdate = new RoleUpdateOperation($roles, $users);
+
+        // 1. Non-wildcard role.admin actors (human and agent) CANNOT downgrade or rename a '*' role (live or dry-run).
+        foreach ([$humanRadmin, $agentRadmin] as $actor) {
+            foreach ([['permissions' => []], ['permissions' => ['role.admin']], ['label' => 'Hijacked']] as $patch) {
+                foreach ([false, true] as $dryRun) {
+                    $this->assertThrows(AuthorizationException::class, static function () use ($bus, $actor, $patch, $dryRun): void {
+                        $bus->execute(new OperationRequest(
+                            operation: 'role.update',
+                            input: ['role_id' => 'role-super', ...$patch],
+                            context: new ExecutionContext($actor, 'corr-dom-deny-super', dryRun: $dryRun),
+                        ));
+                    });
+                }
+            }
+        }
+        self::assertSame(['*'], $roles->findById('role-super')?->permissions);
+        self::assertSame('Super Admin', $roles->findById('role-super')?->label);
+
+        // 2. Scoped role.admin + entity.content.* actor CANNOT downgrade broader entity.* role,
+        //    but CAN downgrade a strictly dominated role (entity.content.article.read -> []).
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $scopedRadmin): void {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-entity-broad', 'permissions' => []],
+                context: new ExecutionContext($scopedRadmin, 'corr-dom-deny-broad'),
+            ));
+        });
+
+        $dominatedUpdate = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-content-editor', 'permissions' => []],
+            context: new ExecutionContext($scopedRadmin, 'corr-dom-allow-sub'),
+        ));
+        self::assertTrue($dominatedUpdate->data['updated']);
+        self::assertSame([], $roles->findById('role-content-editor')?->permissions);
+
+        // 3. Even '*' super-admin and System CANNOT strip '*' from the last active '*' role
+        //    (separate active role.admin/user.admin roles and inactive '*' user do not count).
+        foreach ([false, true] as $dryRun) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: 'role.update',
+                    input: ['role_id' => 'role-super', 'permissions' => ['role.admin', 'user.admin']],
+                    context: new ExecutionContext($superAdmin, 'corr-wildcard-lock-super', dryRun: $dryRun),
+                ));
+                self::fail('Expected UserException when stripping last active "*" role.');
+            } catch (UserException $e) {
+                self::assertStringContainsString('wildcard "*"', $e->getMessage());
+            }
+
+            try {
+                $directUpdate->execute(
+                    ['role_id' => 'role-super', 'permissions' => []],
+                    new ExecutionContext($systemActor, 'corr-wildcard-lock-sys', dryRun: $dryRun),
+                );
+                self::fail('Expected UserException when System strips last active "*" role.');
+            } catch (UserException $e) {
+                self::assertStringContainsString('wildcard "*"', $e->getMessage());
+            }
+        }
+        self::assertSame(['*'], $roles->findById('role-super')?->permissions);
+
+        // 4. Once another active user holds a '*' role, '*' and System CAN downgrade role-super,
+        //    while non-wildcard role.admin STILL cannot due to caller dominance.
+        $users->save(new User('usr-super-inactive', 'super_inact', 'si@example.com', true, ['role-super-inactive'], $now, $now));
+
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanRadmin): void {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-super', 'permissions' => []],
+                context: new ExecutionContext($humanRadmin, 'corr-dom-still-deny'),
+            ));
+        });
+
+        $superDowngrade = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-super', 'permissions' => ['role.admin']],
+            context: new ExecutionContext($superAdmin, 'corr-super-downgrade-ok'),
+        ));
+        self::assertTrue($superDowngrade->data['updated']);
+        self::assertSame(['role.admin'], $roles->findById('role-super')?->permissions);
+
+        // System bypasses dominance to restore '*' on role-super and then downgrade role-super-inactive
+        $sysRestore = $directUpdate->execute(
+            ['role_id' => 'role-super', 'permissions' => ['*']],
+            new ExecutionContext($systemActor, 'corr-sys-restore-ok'),
+        );
+        self::assertTrue($sysRestore->data['updated']);
+
+        $sysDowngrade = $directUpdate->execute(
+            ['role_id' => 'role-super-inactive', 'permissions' => []],
+            new ExecutionContext($systemActor, 'corr-sys-downgrade-ok'),
+        );
+        self::assertTrue($sysDowngrade->data['updated']);
+        self::assertSame([], $roles->findById('role-super-inactive')?->permissions);
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel

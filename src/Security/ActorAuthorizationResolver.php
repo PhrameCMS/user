@@ -9,6 +9,7 @@ use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 
 /**
@@ -235,6 +236,44 @@ final class ActorAuthorizationResolver
                 operation: $operation,
                 requiredPermissions: $requiredPermissions,
                 reason: 'Actor permissions do not cover target user effective permissions.',
+            );
+        }
+    }
+
+    /**
+     * Asserts that `$actor`'s effective permissions dominate all existing permissions held by `$targetRole`.
+     * Trusted `ActorType::System` actors bypass this check (gated at {@see RbacPolicyEnforcer}).
+     *
+     * @param list<string> $requiredPermissions
+     *
+     * @throws AuthorizationException
+     */
+    public static function assertActorDominatesRole(
+        ActorInterface $actor,
+        Role $targetRole,
+        RoleRepositoryInterface $roles,
+        UserRepositoryInterface $users,
+        string $operation,
+        array $requiredPermissions = [],
+    ): void {
+        if ($actor->type() === ActorType::System) {
+            return;
+        }
+
+        $callerPermissions = self::resolve(
+            actor: $actor,
+            roles: $roles,
+            users: $users,
+            operation: $operation,
+            requiredPermissions: $requiredPermissions,
+        )['permissions'];
+
+        if (!self::permissionsCover($callerPermissions, $targetRole->permissions)) {
+            throw AuthorizationException::denied(
+                actorId: $actor->id(),
+                operation: $operation,
+                requiredPermissions: $requiredPermissions,
+                reason: 'Actor permissions do not cover target role effective permissions.',
             );
         }
     }
