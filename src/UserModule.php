@@ -275,7 +275,8 @@ final readonly class UserModule implements ModuleInterface
         $builder->singleton(
             RoleCreateOperation::class,
             static fn(ContainerInterface $container): RoleCreateOperation => new RoleCreateOperation(
-                self::resolveTypedService($container, RoleRepositoryInterface::class),
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );
@@ -311,6 +312,8 @@ final readonly class UserModule implements ModuleInterface
             static fn(ContainerInterface $container): AgentTokenCreateOperation => new AgentTokenCreateOperation(
                 tokenManager: self::resolveTypedService($container, AgentTokenManager::class),
                 tokens: self::resolveTypedService($container, AgentTokenRepositoryInterface::class),
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
+                users: self::resolveTypedService($container, UserRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],

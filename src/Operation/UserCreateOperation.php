@@ -91,6 +91,7 @@ final readonly class UserCreateOperation implements OperationInterface
         $roleIds = OperationSupport::extractStringList($input, 'role_ids');
         sort($roleIds);
 
+        $callerPermissions = null;
         if ($roleIds !== [] && $context->actor->type() !== ActorType::System) {
             $callerPermissions = ActorAuthorizationResolver::resolve(
                 actor: $context->actor,
@@ -110,14 +111,32 @@ final readonly class UserCreateOperation implements OperationInterface
             }
         }
 
+        $assignedRolePermissions = [];
         foreach ($roleIds as $index => $roleId) {
-            if ($this->roles->findById($roleId) === null) {
+            $role = $this->roles->findById($roleId);
+            if ($role === null) {
                 throw OperationSupport::validationError(
                     sprintf('/role_ids/%d', $index),
                     sprintf('Role "%s" does not exist.', $roleId),
                     'exists',
                 );
             }
+
+            foreach ($role->permissions as $permission) {
+                $assignedRolePermissions[] = $permission;
+            }
+        }
+
+        if (
+            $callerPermissions !== null
+            && !ActorAuthorizationResolver::permissionsCover($callerPermissions, $assignedRolePermissions)
+        ) {
+            throw AuthorizationException::denied(
+                actorId: $context->actor->id(),
+                operation: self::NAME,
+                requiredPermissions: ['user.admin'],
+                reason: 'Actor cannot assign roles granting permissions outside their own effective permissions.',
+            );
         }
 
         $explicitId = OperationSupport::optionalNonEmptyString($input, 'id');

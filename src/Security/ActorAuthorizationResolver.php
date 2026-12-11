@@ -238,4 +238,52 @@ final class ActorAuthorizationResolver
             );
         }
     }
+
+    /**
+     * Asserts that `$actor`'s effective permissions cover every permission in `$requestedPermissions`.
+     * Trusted `ActorType::System` actors bypass this check (gated at {@see RbacPolicyEnforcer}).
+     *
+     * @param list<string> $requestedPermissions
+     * @param list<string> $requiredPermissions
+     *
+     * @throws AuthorizationException
+     */
+    public static function assertActorCoversPermissions(
+        ActorInterface $actor,
+        array $requestedPermissions,
+        RoleRepositoryInterface $roles,
+        ?UserRepositoryInterface $users,
+        string $operation,
+        array $requiredPermissions = [],
+        bool $discloseUncovered = true,
+    ): void {
+        if ($actor->type() === ActorType::System) {
+            return;
+        }
+
+        $callerPermissions = self::resolve(
+            actor: $actor,
+            roles: $roles,
+            users: $users,
+            operation: $operation,
+            requiredPermissions: $requiredPermissions,
+        )['permissions'];
+
+        $uncovered = self::uncoveredPermissions($callerPermissions, $requestedPermissions);
+        if ($uncovered !== []) {
+            $reason = $discloseUncovered
+                ? sprintf(
+                    'Actor cannot grant permissions outside their own effective permissions: %s.',
+                    implode(', ', $uncovered),
+                )
+                : 'Actor cannot assign roles granting permissions outside their own effective permissions.';
+
+            throw AuthorizationException::denied(
+                actorId: $actor->id(),
+                operation: $operation,
+                requiredPermissions: $requiredPermissions,
+                reason: $reason,
+            );
+        }
+    }
 }

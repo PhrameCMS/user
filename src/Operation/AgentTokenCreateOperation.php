@@ -12,8 +12,11 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\AgentToken;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 use PhrameCms\User\Security\AgentTokenManager;
 use Psr\Clock\ClockInterface;
 use Throwable;
@@ -27,6 +30,8 @@ final readonly class AgentTokenCreateOperation implements OperationInterface
     public function __construct(
         private AgentTokenManager $tokenManager,
         private AgentTokenRepositoryInterface $tokens,
+        private RoleRepositoryInterface $roles,
+        private UserRepositoryInterface $users,
         ?ClockInterface $clock = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
@@ -90,6 +95,15 @@ final readonly class AgentTokenCreateOperation implements OperationInterface
                 );
             }
         }
+
+        ActorAuthorizationResolver::assertActorCoversPermissions(
+            actor: $context->actor,
+            requestedPermissions: $scopes,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['agent_token.write'],
+        );
 
         if ($explicitId !== null && $this->tokens->findById($explicitId) !== null) {
             throw new UserException(sprintf('An agent token with id "%s" already exists.', $explicitId));

@@ -11,6 +11,7 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 
 final readonly class UserAssignRoleOperation implements OperationInterface
 {
@@ -64,9 +65,20 @@ final readonly class UserAssignRoleOperation implements OperationInterface
             throw new UserException(sprintf('User "%s" was not found.', $userId));
         }
 
-        if ($this->roles->findById($roleId) === null) {
+        $role = $this->roles->findById($roleId);
+        if ($role === null) {
             throw new UserException(sprintf('Role "%s" was not found.', $roleId));
         }
+
+        ActorAuthorizationResolver::assertActorCoversPermissions(
+            actor: $context->actor,
+            requestedPermissions: $role->permissions,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['user.admin'],
+            discloseUncovered: false,
+        );
 
         $beforeRoles = $user->roleIds;
         $alreadyAssigned = in_array($roleId, $beforeRoles, true);

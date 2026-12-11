@@ -12,6 +12,7 @@ use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 
 final readonly class RoleUpdateOperation implements OperationInterface
 {
@@ -81,6 +82,15 @@ final readonly class RoleUpdateOperation implements OperationInterface
         $permissions = null;
         if ($hasPermissions) {
             $permissions = OperationSupport::extractPermissionList($input, 'permissions', required: true);
+
+            ActorAuthorizationResolver::assertActorCoversPermissions(
+                actor: $context->actor,
+                requestedPermissions: $permissions,
+                roles: $this->roles,
+                users: $this->users,
+                operation: self::NAME,
+                requiredPermissions: ['role.admin'],
+            );
         }
 
         $role = $this->roles->findById($roleId);
@@ -91,17 +101,22 @@ final readonly class RoleUpdateOperation implements OperationInterface
         $newLabel = $label ?? $role->label;
         $newPermissions = $permissions ?? $role->permissions;
 
-        if (
-            $permissions !== null
-            && OperationSupport::permissionsGrant($role->permissions, 'role.admin')
-            && !OperationSupport::permissionsGrant($newPermissions, 'role.admin')
-            && OperationSupport::wouldLockOutActiveRolePermission($this->roles, $this->users, $role->id, 'role.admin')
-        ) {
-            throw new UserException(sprintf(
-                'Cannot remove wildcard or "role.admin" access from role "%s" (%s) because it is the last active role granting role administration access.',
-                $role->name,
-                $role->id,
-            ));
+        if ($permissions !== null) {
+            foreach (['role.admin' => 'role administration', 'user.admin' => 'user administration'] as $protectedPermission => $description) {
+                if (
+                    OperationSupport::permissionsGrant($role->permissions, $protectedPermission)
+                    && !OperationSupport::permissionsGrant($newPermissions, $protectedPermission)
+                    && OperationSupport::wouldLockOutActiveRolePermission($this->roles, $this->users, $role->id, $protectedPermission)
+                ) {
+                    throw new UserException(sprintf(
+                        'Cannot remove wildcard or "%s" access from role "%s" (%s) because it is the last active role granting %s access.',
+                        $protectedPermission,
+                        $role->name,
+                        $role->id,
+                        $description,
+                    ));
+                }
+            }
         }
 
         $changed = $newLabel !== $role->label || $newPermissions !== $role->permissions;

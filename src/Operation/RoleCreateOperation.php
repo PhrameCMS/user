@@ -9,8 +9,10 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 
 final readonly class RoleCreateOperation implements OperationInterface
 {
@@ -18,6 +20,7 @@ final readonly class RoleCreateOperation implements OperationInterface
 
     public function __construct(
         private RoleRepositoryInterface $roles,
+        private UserRepositoryInterface $users,
     ) {}
 
     public function metadata(): OperationMetadata
@@ -62,6 +65,15 @@ final readonly class RoleCreateOperation implements OperationInterface
         $label = trim(OperationSupport::requireNonEmptyString($input, 'label'));
         $permissions = OperationSupport::extractPermissionList($input, 'permissions');
         $explicitId = OperationSupport::optionalNonEmptyString($input, 'id');
+
+        ActorAuthorizationResolver::assertActorCoversPermissions(
+            actor: $context->actor,
+            requestedPermissions: $permissions,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['role.admin'],
+        );
 
         if ($explicitId !== null && $this->roles->findById($explicitId) !== null) {
             throw new UserException(sprintf('A role with id "%s" already exists.', $explicitId));
