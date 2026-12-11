@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace PhrameCms\User\Security;
 
-use DateInterval;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
@@ -22,7 +21,7 @@ use SensitiveParameter;
 
 final readonly class SessionManager implements SessionAuthenticatorInterface
 {
-    public const int DEFAULT_TTL_SECONDS = 28800;
+    public const int DEFAULT_TTL_SECONDS = SessionAuthenticatorInterface::DEFAULT_TTL_SECONDS;
 
     /**
      * Valid Argon2id hash of a non-secret dummy string used for constant-time
@@ -50,9 +49,7 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
         string $password,
         int $ttlSeconds = self::DEFAULT_TTL_SECONDS,
     ): IssuedSession {
-        if ($ttlSeconds <= 0) {
-            throw new UserException('Session TTL must be a positive integer.');
-        }
+        SessionIssuer::assertValidTtl($ttlSeconds);
 
         $user = $username !== '' ? $this->users->findByUsername($username) : null;
         $storedHash = $user?->passwordHash();
@@ -65,28 +62,12 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
             throw new AuthenticationException('Invalid credentials.');
         }
 
-        $now = $this->clock->now();
-        $expiresAt = $now->add(new DateInterval(sprintf('PT%dS', $ttlSeconds)));
-
-        $plaintextToken = bin2hex(random_bytes(32));
-        $tokenHash = hash('sha256', $plaintextToken);
-        $csrfToken = bin2hex(random_bytes(32));
-        $sessionId = 'sess_' . bin2hex(random_bytes(16));
-
-        $session = new UserSession(
-            id: $sessionId,
+        return SessionIssuer::issue(
+            sessions: $this->sessions,
             userId: $user->id,
-            csrfToken: $csrfToken,
-            expiresAt: $expiresAt,
-            revokedAt: null,
-            lastSeenAt: null,
-            createdAt: $now,
-            tokenHash: $tokenHash,
+            ttlSeconds: $ttlSeconds,
+            now: $this->clock->now(),
         );
-
-        $this->sessions->save($session, $tokenHash);
-
-        return new IssuedSession($session, $plaintextToken);
     }
 
     /**

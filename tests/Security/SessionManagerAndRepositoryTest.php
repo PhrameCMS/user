@@ -176,6 +176,14 @@ final class SessionManagerAndRepositoryTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
+
+        // TTL validation runs before credential verification (UserException, not AuthenticationException)
+        try {
+            $this->manager->loginWithPassword('unknown-user', 'wrong-password', 0);
+            self::fail('Expected UserException before credential verification for non-positive TTL.');
+        } catch (UserException) {
+            $this->addToAssertionCount(1);
+        }
     }
 
     public function testAuthenticateRejectsExpiredSessionAtAndAfterBoundary(): void
