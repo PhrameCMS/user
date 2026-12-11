@@ -231,6 +231,7 @@ final readonly class UserModule implements ModuleInterface
                 roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
                 sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
+                oneTimeTokens: self::resolveTypedService($container, OneTimeLoginTokenRepositoryInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );
@@ -260,6 +261,7 @@ final readonly class UserModule implements ModuleInterface
                 roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
                 sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
+                oneTimeTokens: self::resolveTypedService($container, OneTimeLoginTokenRepositoryInterface::class),
             ),
             [OperationRegistry::OPERATION_TAG],
         );

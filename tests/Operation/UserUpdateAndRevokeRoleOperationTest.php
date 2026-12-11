@@ -22,6 +22,7 @@ use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Database\Driver\DbalConnection;
 use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
@@ -29,6 +30,7 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\OneTimeLoginPurpose;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Operation\UserRevokeRoleOperation;
@@ -59,6 +61,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         $roles = $this->getService($container, RoleRepositoryInterface::class);
         $sessions = $this->getService($container, SessionRepositoryInterface::class);
         $sessionAuth = $this->getService($container, SessionAuthenticatorInterface::class);
+        $otlManager = $this->getService($container, OneTimeLoginManagerInterface::class);
         $audits = $this->getService($container, AuditRepositoryInterface::class);
         self::assertInstanceOf(DatabaseUserRepository::class, $users);
 
@@ -92,6 +95,10 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         $bobSession = $sessionAuth->loginWithPassword('bob', 'bob-secret-123', ttlSeconds: 3600);
         self::assertSame('usr-bob', $sessionAuth->authenticate($bobSession->plaintextToken)->actor->id());
 
+        $bobLoginOtl = $otlManager->issue('usr-bob', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
+        $bobResetOtl = $otlManager->issue('usr-bob', OneTimeLoginPurpose::PasswordReset, ttlSeconds: 3600);
+        $adminLoginOtl = $otlManager->issue('usr-admin', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
+
         $adminActor = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
 
         // 1. Dry-run preview for email change + deactivation does NOT mutate user or revoke sessions
@@ -122,12 +129,14 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         self::assertNotNull($dryRun->afterHash);
         self::assertNotSame($dryRun->beforeHash, $dryRun->afterHash);
 
-        // User and session are still untouched after dry-run
+        // User, session, and pending OTL tokens are still untouched after dry-run
         $bobAfterDry = $users->findById('usr-bob');
         self::assertNotNull($bobAfterDry);
         self::assertSame('bob@example.com', $bobAfterDry->email);
         self::assertTrue($bobAfterDry->active);
         self::assertSame('usr-bob', $sessionAuth->authenticate($bobSession->plaintextToken)->actor->id());
+        self::assertSame($bobLoginOtl->token->id, $otlManager->peek($bobLoginOtl->plaintextToken)->id);
+        self::assertSame($bobResetOtl->token->id, $otlManager->peek($bobResetOtl->plaintextToken)->id);
 
         // 2. Live update: email trimmed + deactivated -> active sessions immediately revoked
         $live = $bus->execute(new OperationRequest(
@@ -155,11 +164,17 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         self::assertTrue($users->verifyPassword($bobAfterLive, 'bob-secret-123'));
         self::assertSame(['role-editor'], $bobAfterLive->roleIds);
 
-        // Active session must be revoked immediately
+        // Active session and pending OTL tokens must be revoked immediately (admin's token untouched)
         self::assertNotNull($sessions->findById($bobSession->session->id)?->revokedAt);
         $this->assertThrows(TokenRevokedException::class, static function () use ($sessionAuth, $bobSession): void {
             $sessionAuth->authenticate($bobSession->plaintextToken);
         });
+        foreach ([$bobLoginOtl, $bobResetOtl] as $revokedOtl) {
+            $this->assertThrows(TokenRevokedException::class, static function () use ($otlManager, $revokedOtl): void {
+                $otlManager->peek($revokedOtl->plaintextToken);
+            });
+        }
+        self::assertSame($adminLoginOtl->token->id, $otlManager->peek($adminLoginOtl->plaintextToken)->id);
 
         // 3. No-op update does not report updated=true or sessions_revoked=true
         $noop = $bus->execute(new OperationRequest(
@@ -188,8 +203,16 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         self::assertFalse($reactivated->data['sessions_revoked']);
         self::assertTrue($users->findById('usr-bob')?->active);
 
-        // 5. Updating only email normalizes mixed-case email, keeps active status, and does not revoke sessions
+        // OTL tokens revoked during deactivation must NOT revive after reactivation
+        foreach ([$bobLoginOtl, $bobResetOtl] as $revokedOtl) {
+            $this->assertThrows(TokenRevokedException::class, static function () use ($otlManager, $revokedOtl): void {
+                $otlManager->redeem($revokedOtl->plaintextToken);
+            });
+        }
+
+        // 5. Updating only email normalizes mixed-case email, keeps active status, and does not revoke sessions or OTL tokens
         $bobSession2 = $sessionAuth->loginWithPassword('bob', 'bob-secret-123', ttlSeconds: 3600);
+        $bobFreshOtl = $otlManager->issue('usr-bob', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
         $emailOnly = $bus->execute(new OperationRequest(
             operation: 'user.update',
             input: [
@@ -202,6 +225,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         self::assertFalse($emailOnly->data['sessions_revoked']);
         self::assertSame('bob.final@example.com', $users->findById('usr-bob')->email);
         self::assertSame('usr-bob', $sessionAuth->authenticate($bobSession2->plaintextToken)->actor->id());
+        self::assertSame($bobFreshOtl->token->id, $otlManager->peek($bobFreshOtl->plaintextToken)->id);
 
         // 5b. Updating same user's email with only case differences is a clean no-op
         $caseOnlyNoop = $bus->execute(new OperationRequest(
@@ -660,6 +684,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         $users = $this->getService($container, UserRepositoryInterface::class);
         $roles = $this->getService($container, RoleRepositoryInterface::class);
         $sessionAuth = $this->getService($container, SessionAuthenticatorInterface::class);
+        $otlManager = $this->getService($container, OneTimeLoginManagerInterface::class);
         self::assertInstanceOf(DatabaseUserRepository::class, $users);
         $now = $clock->now();
 
@@ -679,6 +704,20 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
 
         $session = $sessionAuth->loginWithPassword('alice', 'sqlite-alice-pw', ttlSeconds: 3600);
         $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+
+        // Password reset revokes pending OTL tokens on SQLite
+        $preResetOtl = $otlManager->issue('usr-alice', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
+        $bus->execute(new OperationRequest(
+            'user.set_password',
+            ['user_id' => 'usr-alice', 'password' => 'sqlite-alice-pw-2'],
+            new ExecutionContext($admin, 'corr-sql-set-pw'),
+        ));
+        $this->assertThrows(TokenRevokedException::class, static function () use ($otlManager, $preResetOtl): void {
+            $otlManager->redeem($preResetOtl->plaintextToken);
+        });
+
+        // Deactivation revokes pending OTL tokens on SQLite and they stay revoked after reactivation
+        $preDeactivateOtl = $otlManager->issue('usr-alice', OneTimeLoginPurpose::PasswordReset, ttlSeconds: 3600);
 
         $bus->execute(new OperationRequest(
             'user.update',
@@ -711,6 +750,16 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
 
         $this->assertThrows(TokenRevokedException::class, static function () use ($sessionAuth, $session): void {
             $sessionAuth->authenticate($session->plaintextToken);
+        });
+
+        // Reactivating usr-alice does NOT revive the OTL token revoked during deactivation
+        $bus->execute(new OperationRequest(
+            'user.update',
+            ['user_id' => 'usr-alice', 'active' => true],
+            new ExecutionContext($admin, 'corr-sql-reactivate'),
+        ));
+        $this->assertThrows(TokenRevokedException::class, static function () use ($otlManager, $preDeactivateOtl): void {
+            $otlManager->redeem($preDeactivateOtl->plaintextToken);
         });
 
         $bus->execute(new OperationRequest(
