@@ -149,6 +149,14 @@ final class RbacPolicyEnforcerTest extends TestCase
             $this->addToAssertionCount(1);
         }
 
+        // Unknown role ID before a valid role ID is skipped without aborting resolution of later roles
+        $missingThenValidRoleActor = new AuthenticatedActor(
+            id: 'usr-missing-then-valid',
+            type: ActorType::Human,
+            roleIds: ['role-does-not-exist', 'role-author'],
+        );
+        $this->enforcer->assertAllowed($missingThenValidRoleActor, 'article.draft', ['entity.content.article.create_draft']);
+
         // Inactive user is denied even when assigned super-admin role and even on empty requiredPermissions
         $inactiveActor = new AuthenticatedActor('usr-inactive', ActorType::Human, roleIds: ['role-admin']);
         try {
@@ -424,6 +432,10 @@ final class RbacPolicyEnforcerTest extends TestCase
         yield 'double star segment in pattern is rejected' => ['*', 'config.**.read', false];
         yield 'empty pattern rejected for concrete grant' => ['config.read', '', false];
         yield 'malformed pattern rejected for concrete grant' => ['config.read', 'config..read', false];
+        yield 'empty segment after star in pattern is rejected' => ['*', 'config.*..read', false];
+        yield 'trailing empty segment after star in pattern is rejected' => ['*', 'config.*.', false];
+        yield 'partial segment wildcard after star in pattern is rejected' => ['*', 'config.*.art*', false];
+        yield 'whitespace segment after star in pattern is rejected' => ['*', 'config.*.read ', false];
     }
 
     public function testCanDiscoverForAgentActors(): void

@@ -96,20 +96,27 @@ final class OneTimeLoginManagerAndRepositoryTest extends TestCase
             $this->addToAssertionCount(1);
         }
 
-        // Audit logs record both issue and redeem without leaking plaintext token or hash
+        // Audit logs record both issue and redeem with accurate dryRun/success/actor/target and no secret leakage
         $audits = $env['audit']->recent(10);
         self::assertCount(2, $audits);
-        $operations = array_map(static fn($record): string => $record->operation, $audits);
-        self::assertContains('user.one_time_login.issue', $operations);
-        self::assertContains('user.one_time_login.redeem', $operations);
-
+        $byOperation = [];
         foreach ($audits as $record) {
+            $byOperation[$record->operation] = $record;
+            self::assertFalse($record->dryRun);
+            self::assertTrue($record->success);
+            self::assertSame('user:usr-1', $record->target);
             $encoded = json_encode($record->metadata, JSON_THROW_ON_ERROR);
             self::assertStringNotContainsString($issued->plaintextToken, $encoded);
             self::assertStringNotContainsString($expectedHash, $encoded);
             self::assertStringNotContainsString($redeemed->session->plaintextToken, $encoded);
             self::assertSame($issued->token->id, $record->metadata['token_id']);
         }
+        self::assertArrayHasKey('user.one_time_login.issue', $byOperation);
+        self::assertArrayHasKey('user.one_time_login.redeem', $byOperation);
+        self::assertSame('system', $byOperation['user.one_time_login.issue']->actorId);
+        self::assertNull($byOperation['user.one_time_login.issue']->sessionId);
+        self::assertSame('usr-1', $byOperation['user.one_time_login.redeem']->actorId);
+        self::assertSame($redeemed->session->session->id, $byOperation['user.one_time_login.redeem']->sessionId);
     }
 
     public function testExpiredUnknownEmptyAndInactiveUserTokensAreRejected(): void
@@ -211,6 +218,11 @@ final class OneTimeLoginManagerAndRepositoryTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
+
+        $maxLengthRedirect = '/' . str_repeat('a', OneTimeLoginManager::MAX_REDIRECT_PATH_LENGTH - 1);
+        self::assertSame(OneTimeLoginManager::MAX_REDIRECT_PATH_LENGTH, strlen($maxLengthRedirect));
+        $boundaryRedirectToken = $env['manager']->issue('usr-1', redirectPath: $maxLengthRedirect);
+        self::assertSame($maxLengthRedirect, $boundaryRedirectToken->token->redirectPath);
 
         $valid = $env['manager']->issue('usr-1', ttlSeconds: OneTimeLoginManager::MAX_TTL_SECONDS);
         try {

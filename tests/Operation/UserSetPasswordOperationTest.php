@@ -32,6 +32,9 @@ use PHPUnit\Framework\TestCase;
 
 final class UserSetPasswordOperationTest extends TestCase
 {
+    /** @var array<string, string> */
+    private static array $passwordHashCache = [];
+
     public function testLiveExecutionByUsernameHashesPasswordUpdatesTimestampAndRevokesSessions(): void
     {
         $env = $this->createEnvironment();
@@ -62,6 +65,17 @@ final class UserSetPasswordOperationTest extends TestCase
         self::assertTrue(
             $env['validator']->validate($result->data, $env['operation']->metadata()->outputSchema)->isValid(),
         );
+        self::assertSame([
+            'before' => ['has_password' => true],
+            'after' => [
+                'has_password' => true,
+                'password_changed' => true,
+                'revoke_sessions' => true,
+            ],
+        ], $result->diff);
+        self::assertNotNull($result->beforeHash);
+        self::assertNotNull($result->afterHash);
+        self::assertNotSame($result->beforeHash, $result->afterHash);
 
         $reloaded = $env['users']->findById('usr-1');
         self::assertNotNull($reloaded);
@@ -120,6 +134,14 @@ final class UserSetPasswordOperationTest extends TestCase
             'password_updated' => true,
             'sessions_revoked' => false,
         ], $result->data);
+        self::assertSame([
+            'before' => ['has_password' => true],
+            'after' => [
+                'has_password' => true,
+                'password_changed' => true,
+                'revoke_sessions' => false,
+            ],
+        ], $result->diff);
 
         // New password works AND existing session remains active
         $env['sessionManager']->loginWithPassword('bob', 'UpdatedPass456!');
@@ -176,6 +198,17 @@ final class UserSetPasswordOperationTest extends TestCase
         self::assertTrue(
             $env['validator']->validate($result->data, $env['operation']->metadata()->outputSchema)->isValid(),
         );
+        self::assertSame([
+            'before' => ['has_password' => true],
+            'after' => [
+                'has_password' => true,
+                'password_changed' => true,
+                'revoke_sessions' => true,
+            ],
+        ], $result->diff);
+        self::assertNotNull($result->beforeHash);
+        self::assertNotNull($result->afterHash);
+        self::assertNotSame($result->beforeHash, $result->afterHash);
 
         $reloaded = $env['users']->findById('usr-dry');
         self::assertNotNull($reloaded);
@@ -218,7 +251,7 @@ final class UserSetPasswordOperationTest extends TestCase
             self::assertStringContainsString('does not match', $e->getMessage());
         }
 
-        // Password too short (< 8 chars)
+        // Password too short (< 8 chars) is rejected, while exact 8-char boundary succeeds
         try {
             $env['bus']->execute(new OperationRequest(
                 operation: UserSetPasswordOperation::NAME,
@@ -229,6 +262,14 @@ final class UserSetPasswordOperationTest extends TestCase
         } catch (ValidationException) {
             $this->addToAssertionCount(1);
         }
+
+        $boundaryResult = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['username' => 'alice', 'password' => 'exact8!!'],
+            context: new ExecutionContext($actor, 'corr-val-exact8'),
+        ));
+        self::assertTrue($boundaryResult->data['password_updated']);
+        self::assertSame('usr-a', $env['sessionManager']->loginWithPassword('alice', 'exact8!!')->session->userId);
 
         // Unknown username
         try {
@@ -354,11 +395,16 @@ final class UserSetPasswordOperationTest extends TestCase
             roleIds: [],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $password !== null ? password_hash($password, PASSWORD_ARGON2ID) : null,
+            passwordHash: $password !== null ? self::cachedPasswordHash($password) : null,
         );
         $users->save($user);
 
         return $user;
+    }
+
+    private static function cachedPasswordHash(string $password): string
+    {
+        return self::$passwordHashCache[$password] ??= password_hash($password, PASSWORD_ARGON2ID);
     }
 
     private function writerActor(): AuthenticatedActor
