@@ -483,23 +483,27 @@ final class UserOperationsTest extends TestCase
             'role_ids' => ['missing-role'],
         ], $admin);
 
-        // Duplicate username
-        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
-            $bus->execute(new OperationRequest(
-                'user.create',
-                ['username' => 'alice', 'email' => 'alice2@example.com'],
-                new ExecutionContext($admin, 'c-dup-username'),
-            ));
-        });
+        // Duplicate username (live and dry-run)
+        foreach ([false, true] as $dryRun) {
+            $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    'user.create',
+                    ['username' => 'alice', 'email' => 'alice2@example.com'],
+                    new ExecutionContext($admin, 'c-dup-username-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
+        }
 
-        // Duplicate user ID
-        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
-            $bus->execute(new OperationRequest(
-                'user.create',
-                ['id' => 'u1', 'username' => 'alice2', 'email' => 'alice2@example.com'],
-                new ExecutionContext($admin, 'c-dup-userid'),
-            ));
-        });
+        // Duplicate user ID (live and dry-run)
+        foreach ([false, true] as $dryRun) {
+            $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    'user.create',
+                    ['id' => 'u1', 'username' => 'alice2', 'email' => 'alice2@example.com'],
+                    new ExecutionContext($admin, 'c-dup-userid-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
+        }
 
         // Duplicate email (case-insensitive) rejected on both dry-run and live user.create
         foreach ([true, false] as $dryRun) {
@@ -550,22 +554,24 @@ final class UserOperationsTest extends TestCase
             ));
         });
 
-        // role.create duplicate id / duplicate name / blank label
-        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
-            $bus->execute(new OperationRequest(
-                'role.create',
-                ['id' => 'r1', 'name' => 'other', 'label' => 'Other'],
-                new ExecutionContext($admin, 'c-dup-role-id'),
-            ));
-        });
+        // role.create duplicate id / duplicate name (live and dry-run) / blank label
+        foreach ([false, true] as $dryRun) {
+            $this->assertThrows(UserException::class, static function () use ($bus, $admin, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    'role.create',
+                    ['id' => 'r1', 'name' => 'other', 'label' => 'Other'],
+                    new ExecutionContext($admin, 'c-dup-role-id-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
 
-        $this->assertThrows(UserException::class, static function () use ($bus, $admin): void {
-            $bus->execute(new OperationRequest(
-                'role.create',
-                ['name' => 'editor', 'label' => 'Duplicate Editor'],
-                new ExecutionContext($admin, 'c-dup-role-name'),
-            ));
-        });
+            $this->assertThrows(UserException::class, static function () use ($bus, $admin, $dryRun): void {
+                $bus->execute(new OperationRequest(
+                    'role.create',
+                    ['name' => 'editor', 'label' => 'Duplicate Editor'],
+                    new ExecutionContext($admin, 'c-dup-role-name-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+            });
+        }
 
         $this->assertThrowsValidation($bus, 'role.create', [
             'name' => 'valid-name',

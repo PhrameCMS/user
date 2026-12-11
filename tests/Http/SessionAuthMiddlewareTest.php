@@ -37,6 +37,8 @@ use Psr\Http\Message\ServerRequestInterface;
 
 final class SessionAuthMiddlewareTest extends TestCase
 {
+    private static ?string $adminPasswordHash = null;
+
     private Psr17Factory $psr17;
     private FixedClock $clock;
     private DatabaseUserRepository $users;
@@ -67,7 +69,7 @@ final class SessionAuthMiddlewareTest extends TestCase
             roleIds: ['role-editor'],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $this->users->hashPassword('super-secret-pass'),
+            passwordHash: self::$adminPasswordHash ??= $this->users->hashPassword('super-secret-pass'),
         ));
 
         $this->middleware = new SessionAuthMiddleware(
@@ -192,8 +194,8 @@ final class SessionAuthMiddlewareTest extends TestCase
     {
         $issued = $this->sessionManager->loginWithPassword('admin', 'super-secret-pass');
 
-        // Missing CSRF across all mutating methods returns 403 RFC 9457
-        foreach (['POST', 'PUT', 'PATCH', 'DELETE'] as $method) {
+        // Missing CSRF across all mutating methods (including lowercase/mixed-case) returns 403 RFC 9457
+        foreach (['POST', 'PUT', 'PATCH', 'DELETE', 'post', 'put', 'Patch', 'delete'] as $method) {
             $handler = $this->createSpyHandler();
             $response = $this->middleware->process(
                 $this->psr17->createServerRequest($method, '/admin/content/1')
@@ -203,6 +205,17 @@ final class SessionAuthMiddlewareTest extends TestCase
             self::assertFalse($handler->called);
             $this->assertForbiddenCsrfResponse($response, '/admin/content/1', $issued->session->csrfToken);
         }
+
+        // Lowercase mutating method with valid CSRF token passes
+        $lowercaseValidHandler = $this->createSpyHandler();
+        $lowercaseValidResponse = $this->middleware->process(
+            $this->psr17->createServerRequest('post', '/admin/content')
+                ->withCookieParams([SessionAuthMiddleware::DEFAULT_COOKIE_NAME => $issued->plaintextToken])
+                ->withParsedBody([SessionAuthMiddleware::CSRF_FIELD => $issued->session->csrfToken]),
+            $lowercaseValidHandler,
+        );
+        self::assertSame(200, $lowercaseValidResponse->getStatusCode());
+        self::assertTrue($lowercaseValidHandler->called);
 
         // Wrong _csrf in parsed body returns 403 (even if valid header is also attached)
         $wrongBodyHandler = $this->createSpyHandler();

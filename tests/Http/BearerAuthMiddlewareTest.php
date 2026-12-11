@@ -295,7 +295,10 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertFalse($publicBadHandler->called);
         $this->assertUnauthorizedProblemResponse($publicBadResponse, '/health', $revoked->plaintextToken);
 
-        // Malformed headers
+        // Malformed headers (including duplicate Authorization headers where the first header is a valid token)
+        $validForDuplicate = $this->tokenManager->issue('dup-valid-bot', ['config.read'], id: 'tok-dup-valid');
+        $secondValidForDuplicate = $this->tokenManager->issue('dup-second-bot', ['config.read'], id: 'tok-dup-second');
+
         foreach ([
             ['Basic dXNlcjpwYXNz'],
             ['Bearer'],
@@ -303,6 +306,8 @@ final class BearerAuthMiddlewareTest extends TestCase
             ['Bearer token with spaces'],
             [''],
             ['Bearer one', 'Bearer two'],
+            ['Bearer ' . $validForDuplicate->plaintextToken, 'Bearer ' . $secondValidForDuplicate->plaintextToken],
+            ['Bearer ' . $validForDuplicate->plaintextToken, 'Bearer invalid'],
         ] as $headerValues) {
             $malformedHandler = $this->createSpyHandler();
             $request = $psr17->createServerRequest('GET', '/api/config');
@@ -312,7 +317,10 @@ final class BearerAuthMiddlewareTest extends TestCase
 
             $response = $this->middleware->process($request, $malformedHandler);
             self::assertFalse($malformedHandler->called);
-            $this->assertUnauthorizedProblemResponse($response, '/api/config');
+            $rawBody = $this->assertUnauthorizedProblemResponse($response, '/api/config', $validForDuplicate->plaintextToken);
+            $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+            self::assertSame('Invalid authorization header.', $decoded['detail'] ?? null);
         }
     }
 
@@ -478,6 +486,7 @@ final class BearerAuthMiddlewareTest extends TestCase
             ['Bearer token with spaces'],
             [''],
             ['Bearer one', 'Bearer two'],
+            ['Bearer ' . $issued->plaintextToken, 'Bearer second-token'],
         ] as $headerValues) {
             $badHandler = $this->createSpyHandler();
             $badRequest = $psr17->createServerRequest('GET', '/api/v1/content/article')
@@ -488,7 +497,7 @@ final class BearerAuthMiddlewareTest extends TestCase
 
             $badResponse = $this->middleware->process($badRequest, $badHandler);
             self::assertFalse($badHandler->called);
-            $this->assertUnauthorizedProblemResponse($badResponse, '/api/v1/content/article');
+            $this->assertUnauthorizedProblemResponse($badResponse, '/api/v1/content/article', $issued->plaintextToken);
         }
 
         // 4. Strict boolean true check: non-true optional_auth values without Authorization return 401

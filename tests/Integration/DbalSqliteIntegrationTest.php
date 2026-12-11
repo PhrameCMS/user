@@ -16,14 +16,17 @@ use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\TokenExpiredException;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Model\AuditQuery;
+use PhrameCms\User\Model\OneTimeLoginPurpose;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseAgentTokenRepository;
+use PhrameCms\User\Repository\DatabaseOneTimeLoginTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\SessionManager;
 use PhrameCms\User\Tests\Support\FixedClock;
 use PHPUnit\Framework\TestCase;
@@ -320,5 +323,95 @@ final class DbalSqliteIntegrationTest extends TestCase
             $dbUniqueViolated = true;
         }
         self::assertTrue($dbUniqueViolated, 'Expected SQLite unique index uniq_phrame_users_email to reject duplicate email.');
+    }
+
+    public function testEndToEndOneTimeLoginRoundTripOnSqlite(): void
+    {
+        self::assertTrue($this->connection->schema()->hasTable(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS));
+
+        $users = new DatabaseUserRepository($this->connection);
+        $sessions = new DatabaseSessionRepository($this->connection);
+        $tokens = new DatabaseOneTimeLoginTokenRepository($this->connection);
+        $audit = new DatabaseAuditLogger($this->connection);
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC')));
+        $sessionManager = new SessionManager($sessions, $users, $clock);
+        $otlManager = new OneTimeLoginManager($tokens, $sessions, $users, $clock, $audit);
+
+        $now = $clock->now();
+        $users->save(new User('usr-otl-1', 'otl_alice', 'otl_alice@example.com', true, [], $now, $now));
+        $users->save(new User('usr-otl-2', 'otl_bob', 'otl_bob@example.com', true, [], $now, $now));
+
+        $issued = $otlManager->issue(
+            userId: 'usr-otl-1',
+            purpose: OneTimeLoginPurpose::Login,
+            ttlSeconds: 600,
+            redirectPath: '/admin/settings',
+        );
+        $expectedHash = hash('sha256', $issued->plaintextToken);
+
+        $rawRow = $this->connection->query()
+            ->table(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS)
+            ->where('id', '=', $issued->token->id)
+            ->first();
+        self::assertNotNull($rawRow);
+        self::assertSame($expectedHash, $rawRow['token_hash']);
+        self::assertSame('/admin/settings', $rawRow['redirect_path']);
+
+        // Peek does not consume
+        $peeked = $otlManager->peek($issued->plaintextToken);
+        self::assertSame($issued->token->id, $peeked->id);
+        self::assertNull($peeked->consumedAt);
+
+        // Redeem consumes atomically and mints a working SQLite session
+        $clock->setNow($now->modify('+2 minutes'));
+        $redeemed = $otlManager->redeem($issued->plaintextToken, sessionTtlSeconds: 1800);
+        self::assertSame('usr-otl-1', $redeemed->user->id);
+        self::assertNotNull($redeemed->token->consumedAt);
+        self::assertSame($clock->now()->getTimestamp(), $redeemed->token->consumedAt->getTimestamp());
+
+        $authenticated = $sessionManager->authenticate($redeemed->session->plaintextToken);
+        self::assertSame('usr-otl-1', $authenticated->actor->id());
+        self::assertSame($redeemed->session->session->id, $authenticated->session->id);
+
+        // Replay is rejected
+        $replayRejected = false;
+        try {
+            $otlManager->redeem($issued->plaintextToken);
+        } catch (TokenRevokedException) {
+            $replayRejected = true;
+        }
+        self::assertTrue($replayRejected);
+
+        // revokeAllForUser filters by purpose and purgeExpired deletes expired rows
+        $clock->setNow($now);
+        $resetToken = $otlManager->issue('usr-otl-1', OneTimeLoginPurpose::PasswordReset, ttlSeconds: 600);
+        $loginToken = $otlManager->issue('usr-otl-1', OneTimeLoginPurpose::Login, ttlSeconds: 600);
+        $bobShortToken = $otlManager->issue('usr-otl-2', OneTimeLoginPurpose::Login, ttlSeconds: 120);
+
+        $otlManager->revokeAllForUser('usr-otl-1', OneTimeLoginPurpose::PasswordReset);
+        self::assertSame($loginToken->token->id, $otlManager->peek($loginToken->plaintextToken)->id);
+        $resetRevoked = false;
+        try {
+            $otlManager->peek($resetToken->plaintextToken);
+        } catch (TokenRevokedException) {
+            $resetRevoked = true;
+        }
+        self::assertTrue($resetRevoked);
+
+        $clock->setNow($now->modify('+120 seconds'));
+        self::assertSame(1, $otlManager->purgeExpired());
+        self::assertNull($tokens->findByTokenHash(hash('sha256', $bobShortToken->plaintextToken)));
+        self::assertNotNull($tokens->findByTokenHash(hash('sha256', $loginToken->plaintextToken)));
+
+        // Audit logs contain zero secrets
+        $records = $audit->recent(limit: 10);
+        self::assertGreaterThanOrEqual(2, count($records));
+        $auditDump = json_encode(
+            array_map(static fn(AuditRecord $r): array => $r->metadata, $records),
+            JSON_THROW_ON_ERROR,
+        );
+        self::assertStringNotContainsString($issued->plaintextToken, $auditDump);
+        self::assertStringNotContainsString($expectedHash, $auditDump);
+        self::assertStringNotContainsString($redeemed->session->plaintextToken, $auditDump);
     }
 }

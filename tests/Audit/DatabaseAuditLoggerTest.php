@@ -158,8 +158,13 @@ final class DatabaseAuditLoggerTest extends TestCase
                 'ip' => '10.0.0.5',
                 'items' => [
                     ['secret' => 'list-secret', 'label' => 'safe'],
+                    ['password' => 'list-pw-2', 'label' => 'second'],
                 ],
                 'nested' => [
+                    'deep' => [
+                        'innerToken' => 'deep-nested-token',
+                        'safeInner' => 'ok-inner',
+                    ],
                     'clientSecret' => 'nested-secret',
                     'access_token' => 'nested-token',
                     'Authorization' => 'Bearer nested-auth',
@@ -186,8 +191,14 @@ final class DatabaseAuditLoggerTest extends TestCase
         self::assertIsArray($metadata['items'][0]);
         self::assertSame('[REDACTED]', $metadata['items'][0]['secret']);
         self::assertSame('safe', $metadata['items'][0]['label']);
+        self::assertIsArray($metadata['items'][1]);
+        self::assertSame('[REDACTED]', $metadata['items'][1]['password']);
+        self::assertSame('second', $metadata['items'][1]['label']);
 
         self::assertIsArray($metadata['nested']);
+        self::assertIsArray($metadata['nested']['deep']);
+        self::assertSame('[REDACTED]', $metadata['nested']['deep']['innerToken']);
+        self::assertSame('ok-inner', $metadata['nested']['deep']['safeInner']);
         self::assertSame('[REDACTED]', $metadata['nested']['clientSecret']);
         self::assertSame('[REDACTED]', $metadata['nested']['access_token']);
         self::assertSame('[REDACTED]', $metadata['nested']['Authorization']);
@@ -206,6 +217,9 @@ final class DatabaseAuditLoggerTest extends TestCase
         self::assertStringNotContainsString('plain-pw-2', $rawJson);
         self::assertStringNotContainsString('phm_agent_supersecret', $rawJson);
         self::assertStringNotContainsString('top-secret', $rawJson);
+        self::assertStringNotContainsString('list-secret', $rawJson);
+        self::assertStringNotContainsString('list-pw-2', $rawJson);
+        self::assertStringNotContainsString('deep-nested-token', $rawJson);
         self::assertStringNotContainsString('nested-secret', $rawJson);
         self::assertStringNotContainsString('nested-token', $rawJson);
         self::assertStringNotContainsString('nested-auth', $rawJson);

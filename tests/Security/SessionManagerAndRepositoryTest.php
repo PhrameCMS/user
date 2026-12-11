@@ -26,6 +26,9 @@ use PHPUnit\Framework\TestCase;
 
 final class SessionManagerAndRepositoryTest extends TestCase
 {
+    /** @var array<string, string> */
+    private static array $passwordHashCache = [];
+
     private InMemoryConnection $connection;
     private DatabaseUserRepository $users;
     private DatabaseRoleRepository $roles;
@@ -54,7 +57,7 @@ final class SessionManagerAndRepositoryTest extends TestCase
             roleIds: ['role-admin'],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $this->users->hashPassword('correct-horse-battery-staple'),
+            passwordHash: $this->cachedPasswordHash('correct-horse-battery-staple'),
         ));
 
         $this->users->save(new User(
@@ -65,7 +68,7 @@ final class SessionManagerAndRepositoryTest extends TestCase
             roleIds: ['role-admin'],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $this->users->hashPassword('inactive-pass'),
+            passwordHash: $this->cachedPasswordHash('inactive-pass'),
         ));
 
         $this->users->save(new User(
@@ -366,7 +369,7 @@ final class SessionManagerAndRepositoryTest extends TestCase
             roleIds: [],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $this->users->hashPassword('bob-secret'),
+            passwordHash: $this->cachedPasswordHash('bob-secret'),
         ));
 
         $aliceSession1 = $this->manager->loginWithPassword('alice', 'correct-horse-battery-staple', ttlSeconds: 600);
@@ -450,5 +453,10 @@ final class SessionManagerAndRepositoryTest extends TestCase
         $authenticated = $defaultManager->authenticate($issued->plaintextToken);
 
         self::assertSame('usr-alice', $authenticated->actor->id());
+    }
+
+    private function cachedPasswordHash(string $password): string
+    {
+        return self::$passwordHashCache[$password] ??= $this->users->hashPassword($password);
     }
 }

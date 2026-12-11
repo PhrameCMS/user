@@ -44,6 +44,9 @@ use Throwable;
 
 final class UserUpdateAndRevokeRoleOperationTest extends TestCase
 {
+    /** @var array<string, string> */
+    private static array $passwordHashCache = [];
+
     public function testUserUpdateEmailDeactivateSessionRevocationDryRunAndAudit(): void
     {
         $clock = new FixedClock(new DateTimeImmutable('2026-12-07T10:00:00+00:00', new DateTimeZone('UTC')));
@@ -73,7 +76,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
             roleIds: ['role-admin'],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $users->hashPassword('admin-secret-123'),
+            passwordHash: self::cachedPasswordHash($users, 'admin-secret-123'),
         ));
         $users->save(new User(
             id: 'usr-bob',
@@ -83,7 +86,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
             roleIds: ['role-editor'],
             createdAt: $now,
             updatedAt: $now,
-            passwordHash: $users->hashPassword('bob-secret-123'),
+            passwordHash: self::cachedPasswordHash($users, 'bob-secret-123'),
         ));
 
         $bobSession = $sessionAuth->loginWithPassword('bob', 'bob-secret-123', ttlSeconds: 3600);
@@ -543,7 +546,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
             ['role-editor'],
             $now,
             $now,
-            $users->hashPassword('sqlite-alice-pw'),
+            self::cachedPasswordHash($users, 'sqlite-alice-pw'),
         ));
 
         $session = $sessionAuth->loginWithPassword('alice', 'sqlite-alice-pw', ttlSeconds: 3600);
@@ -650,5 +653,10 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         } catch (Throwable $e) {
             self::assertInstanceOf($exceptionClass, $e);
         }
+    }
+
+    private static function cachedPasswordHash(DatabaseUserRepository $users, string $password): string
+    {
+        return self::$passwordHashCache[$password] ??= $users->hashPassword($password);
     }
 }
