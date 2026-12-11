@@ -173,6 +173,57 @@ final class OperationSupport
     }
 
     /**
+     * Extracts a deduplicated list of syntactically valid permission patterns.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return list<string>
+     *
+     * @throws ValidationException
+     */
+    public static function extractPermissionList(array $input, string $key, bool $required = false): array
+    {
+        if (!array_key_exists($key, $input)) {
+            if ($required) {
+                throw self::validationError('/' . $key, sprintf('Required field "%s" is missing.', $key), 'required');
+            }
+
+            return [];
+        }
+
+        $raw = $input[$key];
+        if (!is_array($raw) || !array_is_list($raw)) {
+            throw self::validationError('/' . $key, sprintf('Field "%s" must be a list of strings.', $key), 'type');
+        }
+
+        $values = [];
+        foreach ($raw as $index => $item) {
+            if (!is_string($item) || trim($item) === '') {
+                throw self::validationError(
+                    sprintf('/%s/%d', $key, $index),
+                    sprintf('Entries in "%s" must be non-empty strings.', $key),
+                    'minLength',
+                );
+            }
+
+            if (!RbacPolicyEnforcer::isValidPermission($item)) {
+                throw self::validationError(
+                    sprintf('/%s/%d', $key, $index),
+                    sprintf(
+                        'Permission "%s" has invalid syntax. Use "*", "<prefix>.*", or dot-separated segments without whitespace.',
+                        $item,
+                    ),
+                    'format',
+                );
+            }
+
+            $values[] = $item;
+        }
+
+        return array_values(array_unique($values));
+    }
+
+    /**
      * @param array<string, mixed> $payload
      */
     public static function hashPayload(array $payload): string

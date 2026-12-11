@@ -18,6 +18,7 @@ use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Operation\AuthWhoamiOperation;
@@ -477,6 +478,140 @@ final class AuthWhoamiOperationTest extends TestCase
             input: [],
             context: new ExecutionContext($systemActor, 'corr-system-blocked'),
         ));
+    }
+
+    public function testAnonymousActorResolvesExclusivelyFromRoleAnonymousAndNeverQueriesUserRepository(): void
+    {
+        $now = new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->roles->save(new Role('role-superadmin', 'superadmin', 'Super Admin', ['*', 'user.admin']));
+
+        $spyUsers = new class ($this->users) implements UserRepositoryInterface {
+            public int $findByIdCalls = 0;
+
+            public function __construct(private readonly UserRepositoryInterface $inner) {}
+
+            public function findById(string $id): ?User
+            {
+                $this->findByIdCalls++;
+
+                return $this->inner->findById($id);
+            }
+
+            public function findByUsername(string $username): ?User
+            {
+                return $this->inner->findByUsername($username);
+            }
+
+            public function findByEmail(string $email): ?User
+            {
+                return $this->inner->findByEmail($email);
+            }
+
+            public function list(int $limit = 50, int $offset = 0): array
+            {
+                return $this->inner->list($limit, $offset);
+            }
+
+            public function save(User $user): void
+            {
+                $this->inner->save($user);
+            }
+
+            public function assignRole(string $userId, string $roleId): void
+            {
+                $this->inner->assignRole($userId, $roleId);
+            }
+
+            public function revokeRole(string $userId, string $roleId): void
+            {
+                $this->inner->revokeRole($userId, $roleId);
+            }
+        };
+
+        $operation = new AuthWhoamiOperation($this->roles, $spyUsers);
+        $registry = new OperationRegistry();
+        $registry->register($operation);
+        $bus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: new RbacPolicyEnforcer($this->roles, $spyUsers),
+            schemaValidator: $this->validator,
+            auditLogger: new InMemoryAuditLogger(),
+        );
+
+        $anonymous = AuthenticatedActor::anonymous();
+
+        // 1. Without role_anonymous and without shadow user -> roles: [], effective_permissions: []
+        $withoutRoleResult = $bus->execute(new OperationRequest(
+            operation: AuthWhoamiOperation::NAME,
+            input: [],
+            context: new ExecutionContext($anonymous, 'corr-anon-no-role'),
+        ));
+        self::assertSame([
+            'actor_id' => 'anonymous',
+            'actor_type' => 'human',
+            'display_label' => 'Anonymous',
+            'on_behalf_of' => null,
+            'scopes' => [],
+            'roles' => [],
+            'effective_permissions' => [],
+        ], $withoutRoleResult->data);
+        self::assertTrue($this->validator->validate($withoutRoleResult->data, $operation->metadata()->outputSchema)->isValid());
+        self::assertSame(0, $spyUsers->findByIdCalls);
+
+        // 2. With shadow INACTIVE User(id: 'anonymous') and no role_anonymous -> still allowed, never queries users
+        $this->users->save(new User(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            username: 'anonymous',
+            email: 'anon@example.com',
+            active: false,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+        $inactiveShadowNoRole = $bus->execute(new OperationRequest(
+            operation: AuthWhoamiOperation::NAME,
+            input: [],
+            context: new ExecutionContext($anonymous, 'corr-anon-inactive-no-role'),
+        ));
+        self::assertSame([], $inactiveShadowNoRole->data['roles']);
+        self::assertSame([], $inactiveShadowNoRole->data['effective_permissions']);
+        self::assertSame(0, $spyUsers->findByIdCalls);
+
+        // 3. With role_anonymous AND shadow INACTIVE User(id: 'anonymous') -> resolves role_anonymous only
+        $this->roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published', 'entity.content.article.read_published'],
+        ));
+        $inactiveShadowWithRole = $bus->execute(new OperationRequest(
+            operation: AuthWhoamiOperation::NAME,
+            input: [],
+            context: new ExecutionContext($anonymous, 'corr-anon-inactive-with-role'),
+        ));
+        self::assertSame([AuthenticatedActor::ANONYMOUS_ROLE_ID], $inactiveShadowWithRole->data['roles']);
+        self::assertSame(['entity.content.article.read_published'], $inactiveShadowWithRole->data['effective_permissions']);
+        self::assertTrue($this->validator->validate($inactiveShadowWithRole->data, $operation->metadata()->outputSchema)->isValid());
+        self::assertSame(0, $spyUsers->findByIdCalls);
+
+        // 4. With shadow ACTIVE User(id: 'anonymous') holding superadmin role -> never inherits user roles
+        $this->users->save(new User(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            username: 'anonymous',
+            email: 'anon@example.com',
+            active: true,
+            roleIds: ['role-superadmin'],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
+        $activeShadowWithRole = $bus->execute(new OperationRequest(
+            operation: AuthWhoamiOperation::NAME,
+            input: [],
+            context: new ExecutionContext($anonymous, 'corr-anon-active-with-role'),
+        ));
+        self::assertSame([AuthenticatedActor::ANONYMOUS_ROLE_ID], $activeShadowWithRole->data['roles']);
+        self::assertSame(['entity.content.article.read_published'], $activeShadowWithRole->data['effective_permissions']);
+        self::assertSame(0, $spyUsers->findByIdCalls);
     }
 
     private function createOperationBus(): OperationBus
