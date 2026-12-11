@@ -1097,6 +1097,105 @@ final class UserOperationsTest extends TestCase
         self::assertStringNotContainsString($plaintext, json_encode($records[0]->metadata, JSON_THROW_ON_ERROR));
     }
 
+    public function testUserCreateWithRoleIdsRequiresUserAdminPermission(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $roles->save(new Role('role-writer', 'writer', 'User Writer', ['user.write']));
+        $roles->save(new Role('role-uadmin', 'uadmin', 'User Admin', ['user.write', 'user.admin']));
+        $roles->save(new Role('role-viewer', 'viewer', 'Viewer', ['entity.read']));
+
+        $users->save(new User('usr-super', 'super', 'super@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-writer', 'writer', 'writer@example.com', true, ['role-writer'], $now, $now));
+        $users->save(new User('usr-uadmin', 'uadmin', 'uadmin@example.com', true, ['role-uadmin'], $now, $now));
+
+        $humanWriter = new AuthenticatedActor('usr-writer', ActorType::Human, roleIds: ['role-writer']);
+        $agentWriter = new AuthenticatedActor('tok-writer', ActorType::Agent, scopes: ['user.write'], onBehalfOf: 'usr-super');
+        $humanUadmin = new AuthenticatedActor('usr-uadmin', ActorType::Human, roleIds: ['role-uadmin']);
+        $superAdmin = new AuthenticatedActor('usr-super', ActorType::Human, roleIds: ['role-super']);
+
+        // 1. user.write-only human and agent CANNOT pass non-empty role_ids (live or dryRun, existing or unknown role)
+        foreach ([$humanWriter, $agentWriter] as $writer) {
+            foreach ([false, true] as $dryRun) {
+                foreach ([['role-super'], ['role-viewer'], ['role-nonexistent']] as $roleIds) {
+                    try {
+                        $bus->execute(new OperationRequest(
+                            operation: 'user.create',
+                            input: [
+                                'username' => 'escalated_' . bin2hex(random_bytes(4)),
+                                'email' => bin2hex(random_bytes(4)) . '@example.com',
+                                'password' => 'EscalatePass123!',
+                                'role_ids' => $roleIds,
+                            ],
+                            context: new ExecutionContext($writer, 'corr-create-role-deny', dryRun: $dryRun),
+                        ));
+                        self::fail('Expected AuthorizationException when user.write-only actor creates user with role_ids.');
+                    } catch (AuthorizationException $e) {
+                        self::assertSame(['user.admin'], $e->requiredPermissions());
+                    }
+                }
+            }
+        }
+
+        // 2. user.write-only actor CAN create a user with no role_ids (omitted or empty [])
+        $noRolesDry = $bus->execute(new OperationRequest(
+            operation: 'user.create',
+            input: ['username' => 'plain_dry', 'email' => 'plain_dry@example.com', 'role_ids' => []],
+            context: new ExecutionContext($agentWriter, 'corr-plain-dry', dryRun: true),
+        ));
+        self::assertTrue($noRolesDry->dryRun);
+        self::assertFalse($noRolesDry->data['created']);
+
+        $noRolesLive = $bus->execute(new OperationRequest(
+            operation: 'user.create',
+            input: ['username' => 'plain_live', 'email' => 'plain_live@example.com'],
+            context: new ExecutionContext($humanWriter, 'corr-plain-live'),
+        ));
+        self::assertTrue($noRolesLive->data['created']);
+
+        // 3. Authorized user.admin and * actors succeed with non-empty role_ids under dryRun: true and false
+        foreach ([$humanUadmin, $superAdmin] as $index => $authorizedActor) {
+            $dry = $bus->execute(new OperationRequest(
+                operation: 'user.create',
+                input: [
+                    'username' => 'auth_dry_' . $index,
+                    'email' => sprintf('auth_dry_%d@example.com', $index),
+                    'role_ids' => ['role-viewer'],
+                ],
+                context: new ExecutionContext($authorizedActor, 'corr-auth-dry-' . $index, dryRun: true),
+            ));
+            self::assertTrue($dry->dryRun);
+            self::assertFalse($dry->data['created']);
+
+            $live = $bus->execute(new OperationRequest(
+                operation: 'user.create',
+                input: [
+                    'username' => 'auth_live_' . $index,
+                    'email' => sprintf('auth_live_%d@example.com', $index),
+                    'role_ids' => ['role-viewer'],
+                ],
+                context: new ExecutionContext($authorizedActor, 'corr-auth-live-' . $index),
+            ));
+            self::assertTrue($live->data['created']);
+        }
+
+        // 4. Trusted System actor succeeds on direct execution
+        $directCreate = new UserCreateOperation($users, $roles, $clock);
+        $sysRes = $directCreate->execute(
+            ['username' => 'sys_created', 'email' => 'sys_created@example.com', 'role_ids' => ['role-super']],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-sys-create'),
+        );
+        self::assertTrue($sysRes->data['created']);
+    }
+
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
     {
         $clockModule = new class ($clock) implements ModuleInterface {

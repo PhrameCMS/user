@@ -257,6 +257,7 @@ final readonly class UserModule implements ModuleInterface
             UserSetPasswordOperation::class,
             static fn(ContainerInterface $container): UserSetPasswordOperation => new UserSetPasswordOperation(
                 users: self::resolveTypedService($container, UserRepositoryInterface::class),
+                roles: self::resolveTypedService($container, RoleRepositoryInterface::class),
                 sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
             ),

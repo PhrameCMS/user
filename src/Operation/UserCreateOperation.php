@@ -6,13 +6,16 @@ namespace PhrameCms\User\Operation;
 
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Model\User;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
 
@@ -87,6 +90,25 @@ final readonly class UserCreateOperation implements OperationInterface
 
         $roleIds = OperationSupport::extractStringList($input, 'role_ids');
         sort($roleIds);
+
+        if ($roleIds !== [] && $context->actor->type() !== ActorType::System) {
+            $callerPermissions = ActorAuthorizationResolver::resolve(
+                actor: $context->actor,
+                roles: $this->roles,
+                users: $this->users,
+                operation: self::NAME,
+                requiredPermissions: ['user.admin'],
+            )['permissions'];
+
+            if (!OperationSupport::permissionsGrant($callerPermissions, 'user.admin')) {
+                throw AuthorizationException::denied(
+                    actorId: $context->actor->id(),
+                    operation: self::NAME,
+                    requiredPermissions: ['user.admin'],
+                    reason: 'Assigning roles during user creation requires the "user.admin" permission.',
+                );
+            }
+        }
 
         foreach ($roleIds as $index => $roleId) {
             if ($this->roles->findById($roleId) === null) {

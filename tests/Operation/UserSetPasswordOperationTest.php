@@ -18,6 +18,7 @@ use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
@@ -339,10 +340,120 @@ final class UserSetPasswordOperationTest extends TestCase
         }
     }
 
+    public function testPrivilegeDominancePreventsResettingHigherPrivilegedUserPasswords(): void
+    {
+        $env = $this->createEnvironment();
+        $now = $env['clock']->now();
+
+        $env['roles']->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $env['roles']->save(new Role('role-uadmin', 'uadmin', 'User Admin', ['user.write', 'user.admin']));
+        $env['roles']->save(new Role('role-writer', 'writer', 'User Writer', ['user.write']));
+        $env['roles']->save(new Role('role-editor', 'editor', 'Editor', ['entity.write']));
+
+        $superUser = new User('usr-super', 'super', 'super@example.com', true, ['role-super'], $now, $now, self::cachedPasswordHash('SuperSecret123!'));
+        $inactiveSuper = new User('usr-super-off', 'super_off', 'super_off@example.com', false, ['role-super'], $now, $now, self::cachedPasswordHash('SuperOff123!'));
+        $uadminUser = new User('usr-uadmin', 'uadmin', 'uadmin@example.com', true, ['role-uadmin'], $now, $now, self::cachedPasswordHash('UadminSecret123!'));
+        $writerUser = new User('usr-writer', 'writer', 'writer@example.com', true, ['role-writer'], $now, $now, self::cachedPasswordHash('WriterSecret123!'));
+        $editorUser = new User('usr-editor', 'editor', 'editor@example.com', true, ['role-editor'], $now, $now, self::cachedPasswordHash('EditorSecret123!'));
+
+        foreach ([$superUser, $inactiveSuper, $uadminUser, $writerUser, $editorUser] as $u) {
+            $env['users']->save($u);
+        }
+
+        $superSession = $env['sessionManager']->loginWithPassword('super', 'SuperSecret123!');
+
+        $humanWriter = new AuthenticatedActor('usr-writer', ActorType::Human, roleIds: ['role-writer']);
+        $agentWriter = new AuthenticatedActor('tok-writer', ActorType::Agent, scopes: ['user.write'], onBehalfOf: 'usr-super');
+        $humanUadmin = new AuthenticatedActor('usr-uadmin', ActorType::Human, roleIds: ['role-uadmin']);
+        $superActor = new AuthenticatedActor('usr-super', ActorType::Human, roleIds: ['role-super']);
+
+        // 1. user.write-only actors (human & agent) are denied on active super-admin, inactive super-admin, user.admin, and editor
+        foreach ([$humanWriter, $agentWriter] as $writer) {
+            foreach (['usr-super', 'usr-super-off', 'usr-uadmin', 'usr-editor'] as $targetId) {
+                foreach ([false, true] as $dryRun) {
+                    try {
+                        $env['bus']->execute(new OperationRequest(
+                            operation: UserSetPasswordOperation::NAME,
+                            input: ['user_id' => $targetId, 'password' => 'HijackPass123!'],
+                            context: new ExecutionContext($writer, 'corr-pw-deny', dryRun: $dryRun),
+                        ));
+                        self::fail(sprintf('Expected AuthorizationException for writer targeting "%s".', $targetId));
+                    } catch (AuthorizationException $e) {
+                        self::assertSame(['user.write'], $e->requiredPermissions());
+                    }
+                }
+            }
+        }
+
+        // Super-admin's password hash and active session remain completely untouched
+        self::assertSame($superUser->passwordHash(), $env['users']->findById('usr-super')?->passwordHash());
+        self::assertSame('usr-super', $env['sessionManager']->authenticate($superSession->plaintextToken)->actor->id());
+
+        // 2. user.admin (without '*') is denied on super-admin, but succeeds on writer user (dryRun & live)
+        foreach ([false, true] as $dryRun) {
+            try {
+                $env['bus']->execute(new OperationRequest(
+                    operation: UserSetPasswordOperation::NAME,
+                    input: ['user_id' => 'usr-super', 'password' => 'EscalatedPass123!'],
+                    context: new ExecutionContext($humanUadmin, 'corr-uadmin-super-deny', dryRun: $dryRun),
+                ));
+                self::fail('Expected AuthorizationException when user.admin targets super-admin.');
+            } catch (AuthorizationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $uadminDry = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['user_id' => 'usr-writer', 'password' => 'ResetByUadmin123!'],
+            context: new ExecutionContext($humanUadmin, 'corr-uadmin-writer-dry', dryRun: true),
+        ));
+        self::assertTrue($uadminDry->dryRun);
+        self::assertFalse($uadminDry->data['password_updated']);
+
+        $uadminLive = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['user_id' => 'usr-writer', 'password' => 'ResetByUadmin123!'],
+            context: new ExecutionContext($humanUadmin, 'corr-uadmin-writer-live'),
+        ));
+        self::assertTrue($uadminLive->data['password_updated']);
+
+        // 3. Human user.write actor CAN reset their own password (same effective permissions)
+        $selfReset = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['user_id' => 'usr-writer', 'password' => 'SelfNewPass123!'],
+            context: new ExecutionContext($humanWriter, 'corr-self-pw-reset'),
+        ));
+        self::assertTrue($selfReset->data['password_updated']);
+
+        // 4. Super-admin (*) succeeds on super-admin (dryRun & live)
+        $superDry = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['user_id' => 'usr-super', 'password' => 'NewSuperPass123!'],
+            context: new ExecutionContext($superActor, 'corr-super-pw-dry', dryRun: true),
+        ));
+        self::assertTrue($superDry->dryRun);
+
+        $superLive = $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['user_id' => 'usr-super', 'password' => 'NewSuperPass123!'],
+            context: new ExecutionContext($superActor, 'corr-super-pw-live'),
+        ));
+        self::assertTrue($superLive->data['password_updated']);
+
+        // 5. Trusted System actor succeeds on direct execution against super-admin
+        $sysReset = $env['operation']->execute(
+            ['user_id' => 'usr-super', 'password' => 'SystemResetPass123!'],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-sys-pw'),
+        );
+        self::assertTrue($sysReset->data['password_updated']);
+    }
+
     /**
      * @return array{
      *     clock: FixedClock,
      *     users: DatabaseUserRepository,
+     *     roles: DatabaseRoleRepository,
      *     sessions: DatabaseSessionRepository,
      *     sessionManager: SessionManager,
      *     audit: DatabaseAuditLogger,
@@ -362,7 +473,7 @@ final class UserSetPasswordOperationTest extends TestCase
         $sessions = new DatabaseSessionRepository($connection);
         $audit = new DatabaseAuditLogger($connection);
         $sessionManager = new SessionManager($sessions, $users, $clock);
-        $operation = new UserSetPasswordOperation($users, $sessions, $clock);
+        $operation = new UserSetPasswordOperation($users, $roles, $sessions, $clock);
         $validator = new JsonSchemaValidator();
         $registry = new OperationRegistry([$operation]);
         $bus = new OperationBus(
@@ -375,6 +486,7 @@ final class UserSetPasswordOperationTest extends TestCase
         return [
             'clock' => $clock,
             'users' => $users,
+            'roles' => $roles,
             'sessions' => $sessions,
             'sessionManager' => $sessionManager,
             'audit' => $audit,

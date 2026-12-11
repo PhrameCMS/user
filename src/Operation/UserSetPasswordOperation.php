@@ -10,10 +10,12 @@ use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\User;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
 
@@ -26,6 +28,7 @@ final readonly class UserSetPasswordOperation implements OperationInterface
 
     public function __construct(
         private UserRepositoryInterface $users,
+        private RoleRepositoryInterface $roles,
         private SessionRepositoryInterface $sessions,
         ?ClockInterface $clock = null,
     ) {
@@ -113,6 +116,16 @@ final readonly class UserSetPasswordOperation implements OperationInterface
         }
 
         $user = $this->resolveUser($userId, $username);
+
+        ActorAuthorizationResolver::assertActorDominatesUser(
+            actor: $context->actor,
+            targetUser: $user,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['user.write'],
+        );
+
         $now = $this->clock->now();
         $hadPassword = $user->passwordHash() !== null && $user->passwordHash() !== '';
 
