@@ -3,7 +3,7 @@
 > Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://github.com/PhrameCMS/cms/blob/main/docs/agentic-workflow.md)
 
 ## Module Purpose
-`phramecms/user` implements identity, RBAC/ABAC authorization, first-class scoped AI Agent Tokens, auth middleware, and persistent immutable audit logging.
+`phramecms/user` implements identity, RBAC/ABAC authorization & operation discovery visibility (`RbacPolicyEnforcer`), first-class scoped AI Agent Tokens, browser sessions & CSRF protection, one-time login tokens, anonymous actor support, actor label resolution (`ActorLabelResolver`), auth middleware (`BearerAuthMiddleware`, `SessionAuthMiddleware`), and persistent immutable audit logging.
 
 ## Strict Boundaries (Non-Goals)
 - No entity/field content modeling (`phramecms/entity`)
@@ -11,7 +11,8 @@
 - Security-sensitive changes (auth bypass rules, token hashing, privilege escalation boundaries) MUST NOT carry `agent/auto-merge`
 
 ## Dependencies
-- `phramecms/core`, `phramecms/database` (and optional `phramecms/routing`) (`^0.1` via Packagist)
+- `phramecms/core` (`^0.2`), `phramecms/database` (`^0.2`), `psr/clock` (`^1.0`), `psr/container` (`^2.0`), `psr/http-factory` (`^1.0`), `psr/http-message` (`^2.0`), `psr/http-server-handler` (`^1.0`), `psr/http-server-middleware` (`^1.0`)
+- Optional: `phramecms/routing` (`^0.2`) for HTTP `BearerAuthMiddleware` and `SessionAuthMiddleware` integration
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
