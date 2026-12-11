@@ -67,7 +67,7 @@ final class UserSchemaInstaller implements SchemaInstallerInterface
     }
 
     /**
-     * Idempotently installs all user, role, agent token, session, and audit log tables.
+     * Idempotently installs all user, role, agent token, session, one-time login token (`phrame_user_one_time_tokens`), and audit log tables.
      *
      * @throws SchemaException
      */
