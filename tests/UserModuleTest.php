@@ -294,7 +294,7 @@ final class UserModuleTest extends TestCase
         $bus = $container->get(OperationBus::class);
         self::assertInstanceOf(OperationBus::class, $bus);
 
-        $admin = new AuthenticatedActor('admin-1', ActorType::Human, scopes: ['agent_token.write']);
+        $admin = new AuthenticatedActor('admin-1', ActorType::Human, scopes: ['agent_token.write', 'user.read']);
         $issuedResult = $bus->execute(new OperationRequest(
             operation: 'agent_token.create',
             input: ['name' => 'http-bot', 'scopes' => ['user.read']],

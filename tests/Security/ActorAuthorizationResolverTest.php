@@ -170,4 +170,83 @@ final class ActorAuthorizationResolverTest extends TestCase
             self::assertStringContainsString('inactive', $e->getMessage());
         }
     }
+
+    public function testAssertActorCoversPermissionsEnforcesSubsetAllowsSystemAndRespectsDisclosureFlag(): void
+    {
+        $now = new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC'));
+        $this->roles->save(new Role('role-mgr', 'mgr', 'Manager', ['role.admin', 'entity.*']));
+        $this->users->save(new User('usr-mgr', 'mgr', 'mgr@example.com', true, ['role-mgr'], $now, $now));
+        $this->users->save(new User('usr-off', 'off', 'off@example.com', false, ['role-mgr'], $now, $now));
+
+        // Trusted System bypasses
+        ActorAuthorizationResolver::assertActorCoversPermissions(
+            new AuthenticatedActor('system', ActorType::System),
+            ['*'],
+            $this->roles,
+            $this->users,
+            'role.create',
+            ['role.admin'],
+        );
+
+        // Active human with entity.* covers narrower wildcards and concrete permissions
+        $mgr = new AuthenticatedActor('usr-mgr', ActorType::Human);
+        ActorAuthorizationResolver::assertActorCoversPermissions(
+            $mgr,
+            ['entity.content.*', 'entity.content.article.read'],
+            $this->roles,
+            $this->users,
+            'role.create',
+            ['role.admin'],
+        );
+
+        // Uncovered permissions with discloseUncovered: true lists the rejected permissions
+        try {
+            ActorAuthorizationResolver::assertActorCoversPermissions(
+                $mgr,
+                ['entity.content.read', '*', 'user.admin'],
+                $this->roles,
+                $this->users,
+                'role.create',
+                ['role.admin'],
+                discloseUncovered: true,
+            );
+            self::fail('Expected AuthorizationException for uncovered permissions.');
+        } catch (AuthorizationException $e) {
+            self::assertStringContainsString('*', $e->getMessage());
+            self::assertStringContainsString('user.admin', $e->getMessage());
+        }
+
+        // Uncovered permissions with discloseUncovered: false omits target role permissions
+        try {
+            ActorAuthorizationResolver::assertActorCoversPermissions(
+                $mgr,
+                ['*', 'secret.perm'],
+                $this->roles,
+                $this->users,
+                'user.assign_role',
+                ['user.admin'],
+                discloseUncovered: false,
+            );
+            self::fail('Expected AuthorizationException without disclosure.');
+        } catch (AuthorizationException $e) {
+            self::assertStringNotContainsString('secret.perm', $e->getMessage());
+            self::assertStringNotContainsString('*', $e->getMessage());
+        }
+
+        // Inactive human caller is rejected even for empty requested permissions
+        $inactive = new AuthenticatedActor('usr-off', ActorType::Human, roleIds: ['role-mgr']);
+        try {
+            ActorAuthorizationResolver::assertActorCoversPermissions(
+                $inactive,
+                [],
+                $this->roles,
+                $this->users,
+                'role.create',
+                ['role.admin'],
+            );
+            self::fail('Expected AuthorizationException for inactive human caller.');
+        } catch (AuthorizationException $e) {
+            self::assertStringContainsString('inactive', $e->getMessage());
+        }
+    }
 }

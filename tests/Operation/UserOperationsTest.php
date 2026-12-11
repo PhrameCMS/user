@@ -1012,9 +1012,9 @@ final class UserOperationsTest extends TestCase
 
         // Direct OperationSupport & operation execute() validation edge cases + default SystemClock fallback
         $defaultUserCreate = new UserCreateOperation($users, $roles);
-        $defaultTokenCreate = new AgentTokenCreateOperation($tokenManager, $tokens);
+        $defaultTokenCreate = new AgentTokenCreateOperation($tokenManager, $tokens, $roles, $users);
         $defaultTokenRevoke = new AgentTokenRevokeOperation($tokenManager, $tokens);
-        $roleCreate = new RoleCreateOperation($roles);
+        $roleCreate = new RoleCreateOperation($roles, $users);
         $userList = new UserListOperation($users);
         $roleList = new RoleListOperation($roles);
         $tokenList = new AgentTokenListOperation($tokens);
@@ -1161,14 +1161,14 @@ final class UserOperationsTest extends TestCase
         ));
         self::assertTrue($noRolesLive->data['created']);
 
-        // 3. Authorized user.admin and * actors succeed with non-empty role_ids under dryRun: true and false
-        foreach ([$humanUadmin, $superAdmin] as $index => $authorizedActor) {
+        // 3. Authorized user.admin (assigning a role within its own permissions) and * actors succeed under dryRun: true and false
+        foreach ([[$humanUadmin, 'role-writer'], [$superAdmin, 'role-viewer']] as $index => [$authorizedActor, $assignableRoleId]) {
             $dry = $bus->execute(new OperationRequest(
                 operation: 'user.create',
                 input: [
                     'username' => 'auth_dry_' . $index,
                     'email' => sprintf('auth_dry_%d@example.com', $index),
-                    'role_ids' => ['role-viewer'],
+                    'role_ids' => [$assignableRoleId],
                 ],
                 context: new ExecutionContext($authorizedActor, 'corr-auth-dry-' . $index, dryRun: true),
             ));
@@ -1180,11 +1180,32 @@ final class UserOperationsTest extends TestCase
                 input: [
                     'username' => 'auth_live_' . $index,
                     'email' => sprintf('auth_live_%d@example.com', $index),
-                    'role_ids' => ['role-viewer'],
+                    'role_ids' => [$assignableRoleId],
                 ],
                 context: new ExecutionContext($authorizedActor, 'corr-auth-live-' . $index),
             ));
             self::assertTrue($live->data['created']);
+        }
+
+        // 3b. user.admin-only actor CANNOT create a user with a role granting '*' or unowned permissions (strict subset attenuation)
+        foreach (['role-super', 'role-viewer'] as $unownedRoleId) {
+            foreach ([false, true] as $dryRun) {
+                try {
+                    $bus->execute(new OperationRequest(
+                        operation: 'user.create',
+                        input: [
+                            'username' => 'attenuated_' . bin2hex(random_bytes(4)),
+                            'email' => bin2hex(random_bytes(4)) . '@example.com',
+                            'role_ids' => [$unownedRoleId],
+                        ],
+                        context: new ExecutionContext($humanUadmin, 'corr-uadmin-attenuate-deny', dryRun: $dryRun),
+                    ));
+                    self::fail(sprintf('Expected AuthorizationException when user.admin assigns unowned role "%s" via user.create.', $unownedRoleId));
+                } catch (AuthorizationException $e) {
+                    self::assertSame(['user.admin'], $e->requiredPermissions());
+                    self::assertStringNotContainsString('entity.read', $e->getMessage());
+                }
+            }
         }
 
         // 4. Trusted System actor succeeds on direct execution
@@ -1194,6 +1215,182 @@ final class UserOperationsTest extends TestCase
             new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-sys-create'),
         );
         self::assertTrue($sysRes->data['created']);
+    }
+
+    public function testPermissionAttenuationInAgentTokenCreateRoleCreateAndUserAssignRole(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $tokens = $this->getService($container, AgentTokenRepositoryInterface::class);
+        $tokenManager = $this->getService($container, TokenAuthenticatorInterface::class);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $roles->save(new Role('role-bot-mgr', 'bot_mgr', 'Bot Manager', ['agent_token.write', 'entity.content.*']));
+        $roles->save(new Role('role-radmin', 'radmin', 'Role Admin', ['role.admin']));
+        $roles->save(new Role('role-uadmin', 'uadmin', 'User Admin', ['user.admin']));
+        $roles->save(new Role('role-viewer', 'viewer', 'Viewer', ['entity.read']));
+        $roles->save(new Role('role-empty', 'empty', 'Empty', []));
+
+        $users->save(new User('usr-super', 'super', 'super@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-bot-mgr', 'bot_mgr', 'bm@example.com', true, ['role-bot-mgr'], $now, $now));
+        $users->save(new User('usr-radmin', 'radmin', 'ra@example.com', true, ['role-radmin'], $now, $now));
+        $users->save(new User('usr-uadmin', 'uadmin', 'ua@example.com', true, ['role-uadmin'], $now, $now));
+        $users->save(new User('usr-target', 'target', 'target@example.com', true, [], $now, $now));
+
+        $tokenWriterAgent = new AuthenticatedActor('tok-tw', ActorType::Agent, scopes: ['agent_token.write'], onBehalfOf: 'usr-super');
+        $scopedTokenAgent = new AuthenticatedActor('tok-tw-ent', ActorType::Agent, scopes: ['agent_token.write', 'entity.*']);
+        $humanBotMgr = new AuthenticatedActor('usr-bot-mgr', ActorType::Human, roleIds: ['role-bot-mgr']);
+        $humanRadmin = new AuthenticatedActor('usr-radmin', ActorType::Human, roleIds: ['role-radmin']);
+        $humanUadmin = new AuthenticatedActor('usr-uadmin', ActorType::Human, roleIds: ['role-uadmin']);
+        $agentUadmin = new AuthenticatedActor('tok-uadmin', ActorType::Agent, scopes: ['user.admin'], onBehalfOf: 'usr-super');
+        $superAdmin = new AuthenticatedActor('usr-super', ActorType::Human, roleIds: ['role-super']);
+
+        // 1. agent_token.create attenuation
+        foreach ([['*'], ['entity.read'], ['agent_token.write', '*']] as $forbiddenScopes) {
+            foreach ([false, true] as $dryRun) {
+                $this->assertThrows(AuthorizationException::class, static function () use ($bus, $tokenWriterAgent, $forbiddenScopes, $dryRun): void {
+                    $bus->execute(new OperationRequest(
+                        'agent_token.create',
+                        ['name' => 'escalated-bot', 'scopes' => $forbiddenScopes],
+                        new ExecutionContext($tokenWriterAgent, 'c-tok-attenuate-deny', dryRun: $dryRun),
+                    ));
+                });
+            }
+        }
+
+        // Human bot manager with entity.content.* cannot mint broader entity.* or *
+        foreach ([['entity.*'], ['*']] as $tooBroad) {
+            $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanBotMgr, $tooBroad): void {
+                $bus->execute(new OperationRequest(
+                    'agent_token.create',
+                    ['name' => 'broad-bot', 'scopes' => $tooBroad],
+                    new ExecutionContext($humanBotMgr, 'c-tok-human-deny'),
+                ));
+            });
+        }
+
+        // Scoped agent & human CAN mint subset scopes and empty scopes
+        $subToken = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'narrow-bot', 'scopes' => ['entity.content.*', 'entity.content.article.read']],
+            new ExecutionContext($scopedTokenAgent, 'c-tok-subset-ok'),
+        ));
+        self::assertTrue($subToken->data['issued']);
+
+        $emptyScopeToken = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'probe-bot', 'scopes' => []],
+            new ExecutionContext($tokenWriterAgent, 'c-tok-empty-ok'),
+        ));
+        self::assertTrue($emptyScopeToken->data['issued']);
+
+        $humanSubToken = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'human-sub-bot', 'scopes' => ['entity.content.article.read']],
+            new ExecutionContext($humanBotMgr, 'c-tok-human-ok'),
+        ));
+        self::assertTrue($humanSubToken->data['issued']);
+
+        // Super-admin (*) and trusted System can mint '*'
+        $superToken = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'super-bot', 'scopes' => ['*']],
+            new ExecutionContext($superAdmin, 'c-tok-super-ok'),
+        ));
+        self::assertTrue($superToken->data['issued']);
+
+        $directTokenCreate = new AgentTokenCreateOperation($tokenManager, $tokens, $roles, $users, $clock);
+        $sysToken = $directTokenCreate->execute(
+            ['name' => 'sys-bot', 'scopes' => ['*']],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'c-tok-sys-ok'),
+        );
+        self::assertTrue($sysToken->data['issued']);
+
+        // 2. role.create attenuation
+        foreach ([['*'], ['entity.write'], ['role.admin', 'user.admin']] as $forbiddenPerms) {
+            foreach ([false, true] as $dryRun) {
+                $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanRadmin, $forbiddenPerms, $dryRun): void {
+                    $bus->execute(new OperationRequest(
+                        'role.create',
+                        ['name' => 'rogue_role', 'label' => 'Rogue', 'permissions' => $forbiddenPerms],
+                        new ExecutionContext($humanRadmin, 'c-rcreate-deny', dryRun: $dryRun),
+                    ));
+                });
+            }
+        }
+
+        // role.admin-only CAN create role with [] or ['role.admin']
+        $allowedRole = $bus->execute(new OperationRequest(
+            'role.create',
+            ['name' => 'delegated_radmin', 'label' => 'Delegated Role Admin', 'permissions' => ['role.admin']],
+            new ExecutionContext($humanRadmin, 'c-rcreate-ok'),
+        ));
+        self::assertTrue($allowedRole->data['created']);
+
+        // Trusted System can create role with ['*']
+        $directRoleCreate = new RoleCreateOperation($roles, $users);
+        $sysRole = $directRoleCreate->execute(
+            ['name' => 'sys_super', 'label' => 'Sys Super', 'permissions' => ['*']],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'c-rcreate-sys'),
+        );
+        self::assertTrue($sysRole->data['created']);
+
+        // 3. user.assign_role attenuation
+        foreach ([$humanUadmin, $agentUadmin] as $uadmin) {
+            foreach (['role-super', 'role-viewer'] as $forbiddenRoleId) {
+                foreach ([false, true] as $dryRun) {
+                    try {
+                        $bus->execute(new OperationRequest(
+                            'user.assign_role',
+                            ['user_id' => 'usr-target', 'role_id' => $forbiddenRoleId],
+                            new ExecutionContext($uadmin, 'c-assign-deny', dryRun: $dryRun),
+                        ));
+                        self::fail(sprintf('Expected AuthorizationException when user.admin assigns "%s".', $forbiddenRoleId));
+                    } catch (AuthorizationException $e) {
+                        self::assertSame(['user.admin'], $e->requiredPermissions());
+                        self::assertStringNotContainsString('entity.read', $e->getMessage());
+                        self::assertStringNotContainsString('*', $e->getMessage());
+                    }
+                }
+            }
+        }
+
+        // user.admin CAN assign empty role or role with only user.admin
+        $assignEmpty = $bus->execute(new OperationRequest(
+            'user.assign_role',
+            ['user_id' => 'usr-target', 'role_id' => 'role-empty'],
+            new ExecutionContext($humanUadmin, 'c-assign-empty-ok'),
+        ));
+        self::assertTrue($assignEmpty->data['assigned']);
+
+        $assignOwned = $bus->execute(new OperationRequest(
+            'user.assign_role',
+            ['user_id' => 'usr-target', 'role_id' => 'role-uadmin'],
+            new ExecutionContext($humanUadmin, 'c-assign-owned-ok'),
+        ));
+        self::assertTrue($assignOwned->data['assigned']);
+
+        // Super-admin (*) and trusted System CAN assign role-super
+        $assignSuper = $bus->execute(new OperationRequest(
+            'user.assign_role',
+            ['user_id' => 'usr-target', 'role_id' => 'role-super'],
+            new ExecutionContext($superAdmin, 'c-assign-super-ok'),
+        ));
+        self::assertTrue($assignSuper->data['assigned']);
+
+        $directAssign = new UserAssignRoleOperation($users, $roles);
+        $sysAssign = $directAssign->execute(
+            ['user_id' => 'usr-uadmin', 'role_id' => 'role-super'],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'c-assign-sys-ok'),
+        );
+        self::assertTrue($sysAssign->data['assigned']);
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel

@@ -53,7 +53,7 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
         $validator = new JsonSchemaValidator();
 
         $roles->save(new Role('role-editor', 'editor', 'Editor', ['entity.read']));
-        $admin = new AuthenticatedActor('tok-role-admin', ActorType::Agent, scopes: ['role.admin']);
+        $admin = new AuthenticatedActor('tok-role-admin', ActorType::Agent, scopes: ['role.admin', 'entity.read', 'entity.content.*']);
 
         // 1. Dry-run update returns structured before/after diff and does NOT persist
         $dryRun = $bus->execute(new OperationRequest(
@@ -288,8 +288,24 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
             self::assertStringContainsString('1 user(s)', $e->getMessage());
         }
 
-        // 5. Adding an active user with role-role-admin lets role-admin drop wildcard without lockout
+        // 5. Adding an active user with role-role-admin alone still blocks stripping '*' because user.admin would be locked out
         $users->save(new User('usr-radmin-active', 'radmin_active', 'ra@example.com', true, ['role-role-admin'], $now, $now));
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-admin', 'permissions' => ['entity.read']],
+                context: new ExecutionContext($adminActor, 'corr-user-admin-lockout-block', dryRun: true),
+            ));
+            self::fail('Expected UserException when stripping last active user.admin permission.');
+        } catch (UserException $e) {
+            self::assertStringContainsString('user.admin', $e->getMessage());
+        }
+
+        // Once another active user holds user.admin as well, role-admin can drop wildcard without lockout
+        $roles->save(new Role('role-user-admin', 'user_admin', 'User Admin', ['user.admin']));
+        $users->save(new User('usr-uadmin-active', 'uadmin_active', 'ua@example.com', true, ['role-user-admin'], $now, $now));
+
+        // Stripping user.admin from the last active user.admin role (after role-admin drops '*') is also blocked
         $downgraded = $bus->execute(new OperationRequest(
             operation: 'role.update',
             input: ['role_id' => 'role-admin', 'permissions' => ['entity.read']],
@@ -297,6 +313,18 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
         ));
         self::assertTrue($downgraded->data['updated']);
         self::assertSame(['entity.read'], $roles->findById('role-admin')?->permissions);
+
+        $superAgent = new AuthenticatedActor('tok-super', ActorType::Agent, scopes: ['*']);
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-user-admin', 'permissions' => ['entity.read']],
+                context: new ExecutionContext($superAgent, 'corr-last-uadmin-role-block'),
+            ));
+            self::fail('Expected UserException when stripping user.admin from last active user-admin role.');
+        } catch (UserException $e) {
+            self::assertStringContainsString('user.admin', $e->getMessage());
+        }
 
         // 6. Dry-run delete on unassigned role returns before/after diff and does NOT delete
         $radminActor = new AuthenticatedActor('usr-radmin-active', ActorType::Human, roleIds: ['role-role-admin']);
@@ -472,6 +500,86 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
         ));
         self::assertTrue($deleted->data['deleted']);
         self::assertNull($roles->findById('role-temp'));
+    }
+
+    public function testRoleUpdateEnforcesStrictSubsetPermissionAttenuation(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T10:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $roles->save(new Role('role-radmin', 'radmin', 'Role Admin', ['role.admin']));
+        $roles->save(new Role('role-ent-radmin', 'ent_radmin', 'Entity Role Admin', ['role.admin', 'entity.*']));
+        $roles->save(new Role('role-editor', 'editor', 'Editor', ['entity.read']));
+
+        $users->save(new User('usr-super', 'super', 'super@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-radmin', 'radmin', 'ra@example.com', true, ['role-radmin'], $now, $now));
+        $users->save(new User('usr-ent-radmin', 'ent_radmin', 'era@example.com', true, ['role-ent-radmin'], $now, $now));
+
+        $humanRadmin = new AuthenticatedActor('usr-radmin', ActorType::Human, roleIds: ['role-radmin']);
+        $humanEntRadmin = new AuthenticatedActor('usr-ent-radmin', ActorType::Human, roleIds: ['role-ent-radmin']);
+        $superAdmin = new AuthenticatedActor('usr-super', ActorType::Human, roleIds: ['role-super']);
+
+        // 1. role.admin-only human cannot add '*' or unowned permissions to ANY role (including their own!)
+        foreach (['role-radmin', 'role-editor'] as $targetRoleId) {
+            foreach ([['*'], ['role.admin', '*'], ['entity.write']] as $forbiddenPerms) {
+                foreach ([false, true] as $dryRun) {
+                    $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanRadmin, $targetRoleId, $forbiddenPerms, $dryRun): void {
+                        $bus->execute(new OperationRequest(
+                            operation: 'role.update',
+                            input: ['role_id' => $targetRoleId, 'permissions' => $forbiddenPerms],
+                            context: new ExecutionContext($humanRadmin, 'corr-rupd-attenuate-deny', dryRun: $dryRun),
+                        ));
+                    });
+                }
+            }
+        }
+
+        // 2. role.admin-only human CAN still update label-only on a role
+        $labelOnly = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-editor', 'label' => 'Renamed Editor'],
+            context: new ExecutionContext($humanRadmin, 'corr-rupd-label-ok'),
+        ));
+        self::assertTrue($labelOnly->data['updated']);
+        self::assertSame('Renamed Editor', $roles->findById('role-editor')?->label);
+
+        // 3. role.admin + entity.* actor CAN grant subset permissions, CANNOT grant user.admin or '*'
+        $subsetUpdate = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-editor', 'permissions' => ['entity.content.*', 'entity.content.article.read']],
+            context: new ExecutionContext($humanEntRadmin, 'corr-rupd-subset-ok'),
+        ));
+        self::assertTrue($subsetUpdate->data['updated']);
+
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanEntRadmin): void {
+            $bus->execute(new OperationRequest(
+                operation: 'role.update',
+                input: ['role_id' => 'role-editor', 'permissions' => ['entity.content.*', 'user.admin']],
+                context: new ExecutionContext($humanEntRadmin, 'corr-rupd-subset-deny'),
+            ));
+        });
+
+        // 4. Super-admin (*) and trusted System CAN update a role to ['*']
+        $superUpdate = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => 'role-editor', 'permissions' => ['*']],
+            context: new ExecutionContext($superAdmin, 'corr-rupd-super-ok'),
+        ));
+        self::assertTrue($superUpdate->data['updated']);
+
+        $directUpdate = new RoleUpdateOperation($roles, $users);
+        $sysUpdate = $directUpdate->execute(
+            ['role_id' => 'role-editor', 'permissions' => ['*', 'audit.read']],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-rupd-sys-ok'),
+        );
+        self::assertTrue($sysUpdate->data['updated']);
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
