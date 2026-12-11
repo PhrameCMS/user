@@ -17,6 +17,7 @@ final readonly class HttpRequestContext
 {
     public const string CORRELATION_ID_ATTRIBUTE = 'phrame.correlation_id';
     public const string DEFAULT_CORRELATION_ID = 'http-request';
+    public const int MAX_CORRELATION_ID_LENGTH = 191;
 
     /**
      * @throws UserException
@@ -28,6 +29,17 @@ final readonly class HttpRequestContext
     ) {
         if (trim($correlationId) === '') {
             throw new UserException('HTTP request correlation ID must not be empty.');
+        }
+
+        if (
+            strlen($correlationId) > self::MAX_CORRELATION_ID_LENGTH
+            || preg_match('/[\x00-\x1F\x7F]/', $correlationId) === 1
+            || preg_match('//u', $correlationId) !== 1
+        ) {
+            throw new UserException(sprintf(
+                'HTTP request correlation ID must be valid UTF-8 without control characters and at most %d bytes.',
+                self::MAX_CORRELATION_ID_LENGTH,
+            ));
         }
     }
 

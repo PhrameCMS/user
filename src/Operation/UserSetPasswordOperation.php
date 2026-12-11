@@ -17,13 +17,14 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
+use PhrameCms\User\Security\PasswordHasher;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
 
 final readonly class UserSetPasswordOperation implements OperationInterface
 {
     public const string NAME = 'user.set_password';
-    public const int MIN_PASSWORD_LENGTH = 8;
+    public const int MIN_PASSWORD_LENGTH = PasswordHasher::MIN_PASSWORD_LENGTH;
 
     private ClockInterface $clock;
 
@@ -140,7 +141,7 @@ final readonly class UserSetPasswordOperation implements OperationInterface
                 roleIds: $user->roleIds,
                 createdAt: $user->createdAt,
                 updatedAt: $now,
-                passwordHash: self::hashPassword($rawPassword),
+                passwordHash: PasswordHasher::hash($rawPassword),
             );
 
             $this->users->save($updatedUser);
@@ -228,10 +229,5 @@ final readonly class UserSetPasswordOperation implements OperationInterface
         }
 
         return $user;
-    }
-
-    private static function hashPassword(#[SensitiveParameter] string $plaintextPassword): string
-    {
-        return password_hash($plaintextPassword, PASSWORD_ARGON2ID);
     }
 }

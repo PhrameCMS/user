@@ -997,6 +997,8 @@ final class UserOperationsTest extends TestCase
         self::assertFalse($validator->validate(['user_id' => 'u'], $registry->get('user.assign_role')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['user_id' => 'u', 'role_id' => 'r', 'extra' => 1], $registry->get('user.assign_role')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['username' => 'u'], $registry->get('user.create')->metadata()->inputSchema)->isValid());
+        self::assertFalse($validator->validate(['username' => 'u', 'email' => 'u@e.com', 'password' => 'short7!'], $registry->get('user.create')->metadata()->inputSchema)->isValid());
+        self::assertTrue($validator->validate(['username' => 'u', 'email' => 'u@e.com', 'password' => 'exact8!!'], $registry->get('user.create')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['username' => 'u', 'email' => 'u@e.com', 'extra' => 1], $registry->get('user.create')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['limit' => '10'], $registry->get('user.list')->metadata()->inputSchema)->isValid());
         self::assertFalse($validator->validate(['actor_id' => ''], $registry->get('audit.list')->metadata()->inputSchema)->isValid());
@@ -1045,6 +1047,7 @@ final class UserOperationsTest extends TestCase
             ['/role_ids', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'role_ids' => ['a' => 'b']], $ctx)],
             ['/role_ids/0', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'role_ids' => ['  ']], $ctx)],
             ['/password', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'password' => ''], $ctx)],
+            ['/password', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'password' => 'short7!'], $ctx)],
             ['/password', static fn(): mixed => $defaultUserCreate->execute(['username' => 'u2', 'email' => 'u2@b.com', 'password' => 123], $ctx)],
             ['/scopes', static fn(): mixed => $defaultTokenCreate->execute(['name' => 'bot'], $ctx)],
             ['/user_id', static fn(): mixed => $assignRole->execute(['user_id' => '', 'role_id' => 'r'], $ctx)],

@@ -15,6 +15,7 @@ use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Security\PasswordHasher;
 use PHPUnit\Framework\TestCase;
 
 final class DatabaseUserAndRoleRepositoryTest extends TestCase
@@ -95,10 +96,21 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
         self::assertFalse($this->users->verifyPassword($loaded, 'anything'));
     }
 
-    public function testHashPasswordRejectsEmptyPassword(): void
+    public function testHashPasswordEnforcesMinimumLengthAndVerifiesEdgeCases(): void
     {
-        $this->expectException(UserException::class);
-        $this->users->hashPassword('');
+        foreach (['', 'short7!'] as $tooShort) {
+            try {
+                $this->users->hashPassword($tooShort);
+                self::fail(sprintf('Expected UserException for short password "%s".', $tooShort));
+            } catch (UserException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $exact8Hash = $this->users->hashPassword('exact8!!');
+        self::assertTrue(PasswordHasher::verify('exact8!!', $exact8Hash));
+        self::assertFalse(PasswordHasher::verify('exact8!!', ''));
+        self::assertFalse(PasswordHasher::verify('', $exact8Hash));
     }
 
     public function testDuplicateUsernameIsRejectedOnInsertAndUpdate(): void

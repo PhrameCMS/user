@@ -50,6 +50,7 @@ final readonly class SessionAuthMiddleware implements MiddlewareInterface
     {
         $request = $request
             ->withoutAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE)
+            ->withoutAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE)
             ->withoutAttribute(self::SESSION_ATTRIBUTE);
 
         $cookies = $request->getCookieParams();

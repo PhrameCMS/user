@@ -173,12 +173,15 @@ final class SessionAuthMiddlewareTest extends TestCase
         $handler = $this->createSpyHandler();
 
         $request = $this->psr17->createServerRequest('GET', '/admin/content')
+            ->withAttribute(BearerAuthMiddleware::ANONYMOUS_ATTRIBUTE, true)
             ->withCookieParams([SessionAuthMiddleware::DEFAULT_COOKIE_NAME => $issued->plaintextToken]);
 
         $response = $this->middleware->process($request, $handler);
 
         self::assertSame(200, $response->getStatusCode());
         self::assertTrue($handler->called);
+        self::assertFalse($handler->hasAnonymousAttribute);
+        self::assertNull($handler->capturedAnonymous);
         self::assertInstanceOf(AuthenticatedActor::class, $handler->capturedActor);
         self::assertSame('usr-admin', $handler->capturedActor->id());
         self::assertSame(ActorType::Human, $handler->capturedActor->type());

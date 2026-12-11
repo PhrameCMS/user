@@ -10,6 +10,7 @@ use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Http\BearerAuthMiddleware;
 use PhrameCms\User\Http\SessionCookie;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Model\IssuedAgentToken;
@@ -26,6 +27,7 @@ use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\OneTimeLoginManager;
+use PhrameCms\User\Security\PasswordHasher;
 use PhrameCms\User\Security\SessionManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -99,6 +101,9 @@ final class SensitiveParameterAttributeTest extends TestCase
         yield 'OneTimeLoginManager::peek($plaintextToken)' => [OneTimeLoginManager::class, 'peek', 'plaintextToken'];
         yield 'OneTimeLoginManager::redeem($plaintextToken)' => [OneTimeLoginManager::class, 'redeem', 'plaintextToken'];
         yield 'OneTimeLoginManager::resolveValidToken($plaintextToken)' => [OneTimeLoginManager::class, 'resolveValidToken', 'plaintextToken'];
+        yield 'PasswordHasher::hash($plaintextPassword)' => [PasswordHasher::class, 'hash', 'plaintextPassword'];
+        yield 'PasswordHasher::verify($plaintextPassword)' => [PasswordHasher::class, 'verify', 'plaintextPassword'];
+        yield 'PasswordHasher::verify($passwordHash)' => [PasswordHasher::class, 'verify', 'passwordHash'];
 
         // Repositories
         yield 'DatabaseUserRepository::hashPassword($plaintextPassword)' => [DatabaseUserRepository::class, 'hashPassword', 'plaintextPassword'];
@@ -110,9 +115,9 @@ final class SensitiveParameterAttributeTest extends TestCase
         yield 'DatabaseOneTimeLoginTokenRepository::findByTokenHash($tokenHash)' => [DatabaseOneTimeLoginTokenRepository::class, 'findByTokenHash', 'tokenHash'];
 
         // Operations & HTTP
-        yield 'UserCreateOperation::hashPassword($plaintextPassword)' => [UserCreateOperation::class, 'hashPassword', 'plaintextPassword'];
+        yield 'UserCreateOperation::execute($input)' => [UserCreateOperation::class, 'execute', 'input'];
         yield 'UserSetPasswordOperation::execute($input)' => [UserSetPasswordOperation::class, 'execute', 'input'];
-        yield 'UserSetPasswordOperation::hashPassword($plaintextPassword)' => [UserSetPasswordOperation::class, 'hashPassword', 'plaintextPassword'];
+        yield 'BearerAuthMiddleware::extractBearerToken($headerValue)' => [BearerAuthMiddleware::class, 'extractBearerToken', 'headerValue'];
         yield 'SessionCookie::buildSetCookieHeader($value)' => [SessionCookie::class, 'buildSetCookieHeader', 'value'];
         yield 'SessionCookie::assertValidValue($value)' => [SessionCookie::class, 'assertValidValue', 'value'];
     }

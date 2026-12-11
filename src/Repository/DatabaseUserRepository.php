@@ -13,6 +13,7 @@ use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\PasswordHasher;
 use SensitiveParameter;
 
 final readonly class DatabaseUserRepository implements UserRepositoryInterface
@@ -26,22 +27,18 @@ final readonly class DatabaseUserRepository implements UserRepositoryInterface
      */
     public function hashPassword(#[SensitiveParameter] string $plaintextPassword): string
     {
-        if ($plaintextPassword === '') {
-            throw new UserException('Password cannot be empty.');
-        }
-
-        return password_hash($plaintextPassword, PASSWORD_ARGON2ID);
+        return PasswordHasher::hash($plaintextPassword);
     }
 
     public function verifyPassword(User $user, #[SensitiveParameter] string $plaintextPassword): bool
     {
         $passwordHash = $user->passwordHash();
 
-        if ($passwordHash === null || $passwordHash === '' || $plaintextPassword === '') {
+        if ($passwordHash === null) {
             return false;
         }
 
-        return password_verify($plaintextPassword, $passwordHash);
+        return PasswordHasher::verify($plaintextPassword, $passwordHash);
     }
 
     public function findById(string $id): ?User

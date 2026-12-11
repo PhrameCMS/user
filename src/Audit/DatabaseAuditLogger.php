@@ -58,7 +58,7 @@ final readonly class DatabaseAuditLogger implements AuditLoggerInterface, AuditR
                 'before_hash' => $record->beforeHash,
                 'after_hash' => $record->afterHash,
                 'correlation_id' => $record->correlationId,
-                'metadata' => json_encode($sanitizedMetadata, JSON_THROW_ON_ERROR),
+                'metadata' => json_encode($sanitizedMetadata, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
             ]);
     }
 
