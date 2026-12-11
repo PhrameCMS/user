@@ -60,7 +60,7 @@ final readonly class RoleCreateOperation implements OperationInterface
     {
         $name = trim(OperationSupport::requireNonEmptyString($input, 'name'));
         $label = trim(OperationSupport::requireNonEmptyString($input, 'label'));
-        $permissions = OperationSupport::extractStringList($input, 'permissions');
+        $permissions = OperationSupport::extractPermissionList($input, 'permissions');
         $explicitId = OperationSupport::optionalNonEmptyString($input, 'id');
 
         if ($explicitId !== null && $this->roles->findById($explicitId) !== null) {

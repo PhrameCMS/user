@@ -12,7 +12,6 @@ use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
-use PhrameCms\User\Security\RbacPolicyEnforcer;
 
 final readonly class RoleUpdateOperation implements OperationInterface
 {
@@ -81,40 +80,7 @@ final readonly class RoleUpdateOperation implements OperationInterface
 
         $permissions = null;
         if ($hasPermissions) {
-            $rawPermissions = $input['permissions'];
-            if (!is_array($rawPermissions) || !array_is_list($rawPermissions)) {
-                throw OperationSupport::validationError(
-                    '/permissions',
-                    'Field "permissions" must be a list of strings.',
-                    'type',
-                );
-            }
-
-            $validated = [];
-            foreach ($rawPermissions as $index => $entry) {
-                if (!is_string($entry) || trim($entry) === '') {
-                    throw OperationSupport::validationError(
-                        sprintf('/permissions/%d', $index),
-                        'Entries in "permissions" must be non-empty strings.',
-                        'minLength',
-                    );
-                }
-
-                if (!RbacPolicyEnforcer::isValidPermission($entry)) {
-                    throw OperationSupport::validationError(
-                        sprintf('/permissions/%d', $index),
-                        sprintf(
-                            'Permission "%s" has invalid syntax. Use "*", "<prefix>.*", or dot-separated segments without whitespace.',
-                            $entry,
-                        ),
-                        'format',
-                    );
-                }
-
-                $validated[] = $entry;
-            }
-
-            $permissions = array_values(array_unique($validated));
+            $permissions = OperationSupport::extractPermissionList($input, 'permissions', required: true);
         }
 
         $role = $this->roles->findById($roleId);

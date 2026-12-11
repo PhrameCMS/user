@@ -6,6 +6,7 @@ namespace PhrameCms\User\Tests\Operation;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
@@ -15,6 +16,46 @@ use PHPUnit\Framework\TestCase;
 
 final class OperationSupportTest extends TestCase
 {
+    public function testExtractPermissionListValidatesSyntaxPreservesIndicesAndDeduplicates(): void
+    {
+        self::assertSame([], OperationSupport::extractPermissionList([], 'permissions'));
+        self::assertSame(
+            ['*', 'user.read', 'entity.content.*'],
+            OperationSupport::extractPermissionList(
+                ['permissions' => ['*', 'user.read', 'user.read', 'entity.content.*']],
+                'permissions',
+                required: true,
+            ),
+        );
+        self::assertTrue(array_is_list(OperationSupport::extractPermissionList(
+            ['permissions' => ['user.read', 'user.read', 'entity.read']],
+            'permissions',
+        )));
+
+        $invalidCases = [
+            ['/scopes', 'required', static fn(): array => OperationSupport::extractPermissionList([], 'scopes', required: true)],
+            ['/scopes', 'type', static fn(): array => OperationSupport::extractPermissionList(['scopes' => 'user.read'], 'scopes')],
+            ['/scopes', 'type', static fn(): array => OperationSupport::extractPermissionList(['scopes' => ['a' => 'user.read']], 'scopes')],
+            ['/scopes/0', 'minLength', static fn(): array => OperationSupport::extractPermissionList(['scopes' => [123]], 'scopes')],
+            ['/scopes/0', 'minLength', static fn(): array => OperationSupport::extractPermissionList(['scopes' => ['   ']], 'scopes')],
+            ['/permissions/2', 'format', static fn(): array => OperationSupport::extractPermissionList(['permissions' => ['user.read', 'user.read', 'entity.*.read']], 'permissions')],
+            ['/scopes/0', 'format', static fn(): array => OperationSupport::extractPermissionList(['scopes' => ['user..read']], 'scopes')],
+            ['/scopes/0', 'format', static fn(): array => OperationSupport::extractPermissionList(['scopes' => ['user. read']], 'scopes')],
+        ];
+
+        foreach ($invalidCases as [$expectedPath, $expectedKeyword, $call]) {
+            try {
+                $call();
+                self::fail(sprintf('Expected ValidationException at "%s".', $expectedPath));
+            } catch (ValidationException $e) {
+                $errors = $e->validationResult()->errors;
+                self::assertNotEmpty($errors);
+                self::assertSame($expectedPath, $errors[0]->path);
+                self::assertSame($expectedKeyword, $errors[0]->keyword);
+            }
+        }
+    }
+
     public function testCollectPrivilegedRoleIdsPaginatesAcrossMultipleBatches(): void
     {
         $roles = [];

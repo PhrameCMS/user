@@ -578,6 +578,43 @@ final class UserOperationsTest extends TestCase
             'label' => '   ',
         ], $admin);
 
+        // role.create and agent_token.create reject malformed permission/scope patterns
+        $malformedPatterns = [
+            'entity.*.read',
+            'user..read',
+            'user. read',
+            '.*',
+            'user.*.*',
+            'entity.content.art*',
+            '.user.read',
+            'user.read.',
+            "user.read\t",
+        ];
+
+        foreach ($malformedPatterns as $pattern) {
+            try {
+                $bus->execute(new OperationRequest(
+                    'role.create',
+                    ['name' => 'bad-perm-role', 'label' => 'Bad Perm Role', 'permissions' => ['user.read', 'user.read', $pattern]],
+                    new ExecutionContext($admin, 'c-bad-role-perm'),
+                ));
+                self::fail(sprintf('Expected ValidationException for malformed role permission "%s".', $pattern));
+            } catch (ValidationException $e) {
+                self::assertArrayHasKey('/permissions/2', $e->validationResult()->errorsByPath());
+            }
+
+            try {
+                $bus->execute(new OperationRequest(
+                    'agent_token.create',
+                    ['name' => 'bad-scope-bot', 'scopes' => ['user.read', 'user.read', $pattern]],
+                    new ExecutionContext($admin, 'c-bad-token-scope'),
+                ));
+                self::fail(sprintf('Expected ValidationException for malformed token scope "%s".', $pattern));
+            } catch (ValidationException $e) {
+                self::assertArrayHasKey('/scopes/2', $e->validationResult()->errorsByPath());
+            }
+        }
+
         // agent_token.create invalid expires_at / duplicate id / empty scope entry
         $this->assertThrowsValidation($bus, 'agent_token.create', [
             'name' => 'bad-exp',

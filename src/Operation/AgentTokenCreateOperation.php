@@ -73,7 +73,7 @@ final readonly class AgentTokenCreateOperation implements OperationInterface
     public function execute(array $input, ExecutionContext $context): OperationResult
     {
         $name = trim(OperationSupport::requireNonEmptyString($input, 'name'));
-        $scopes = OperationSupport::extractStringList($input, 'scopes', required: true);
+        $scopes = OperationSupport::extractPermissionList($input, 'scopes', required: true);
         $explicitId = OperationSupport::optionalNonEmptyString($input, 'id');
         $onBehalfOf = OperationSupport::optionalNonEmptyString($input, 'on_behalf_of');
         $rawExpiresAt = OperationSupport::optionalNonEmptyString($input, 'expires_at');

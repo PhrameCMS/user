@@ -217,7 +217,13 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
             );
         }
 
-        $grantedPermissions = $this->resolveGrantedPermissions($actor, $operation, $requiredPermissions);
+        $grantedPermissions = ActorAuthorizationResolver::resolve(
+            actor: $actor,
+            roles: $this->roles,
+            users: $this->users,
+            operation: $operation,
+            requiredPermissions: $requiredPermissions,
+        )['permissions'];
 
         $missingPermissions = [];
         foreach ($requiredPermissions as $required) {
@@ -236,68 +242,6 @@ final readonly class RbacPolicyEnforcer implements OperationVisibilityEnforcerIn
         }
 
         return $grantedPermissions;
-    }
-
-    /**
-     * @param list<string> $requiredPermissions
-     * @return list<string>
-     * @throws AuthorizationException
-     */
-    private function resolveGrantedPermissions(
-        ActorInterface $actor,
-        string $operation,
-        array $requiredPermissions,
-    ): array {
-        // AI Agent actors are strictly bound to explicit token scopes and never inherit human roles.
-        if ($actor->type() === ActorType::Agent) {
-            return $actor->scopes();
-        }
-
-        // Anonymous actors resolve permissions exclusively from role_anonymous
-        // and must never query UserRepositoryInterface.
-        if ($actor instanceof AuthenticatedActor && $actor->isAnonymous()) {
-            $anonymousRole = $this->roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
-
-            return $anonymousRole !== null ? $anonymousRole->permissions : [];
-        }
-
-        $roleIds = $actor instanceof AuthenticatedActor ? $actor->roleIds() : [];
-
-        if ($this->users !== null) {
-            $user = $this->users->findById($actor->id());
-            if ($user !== null) {
-                if (!$user->active) {
-                    throw AuthorizationException::denied(
-                        actorId: $actor->id(),
-                        operation: $operation,
-                        requiredPermissions: $requiredPermissions,
-                        reason: 'User account is inactive.',
-                    );
-                }
-
-                if ($roleIds === []) {
-                    $roleIds = $user->roleIds;
-                }
-            }
-        }
-
-        $granted = [];
-        foreach (array_values(array_unique($roleIds)) as $roleId) {
-            $role = $this->roles->findById($roleId);
-            if ($role === null) {
-                continue;
-            }
-
-            foreach ($role->permissions as $permission) {
-                $granted[] = $permission;
-            }
-        }
-
-        foreach ($actor->scopes() as $scope) {
-            $granted[] = $scope;
-        }
-
-        return $granted;
     }
 
     /**
