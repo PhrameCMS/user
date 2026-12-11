@@ -123,6 +123,13 @@ final class RoleAndAgentTokenModelTest extends TestCase
         self::assertSame($token, $issued->token);
         self::assertSame($plaintext, $issued->plaintextToken);
         self::assertStringNotContainsString($plaintext, json_encode($issued->token, JSON_THROW_ON_ERROR));
+
+        $debugInfo = $issued->__debugInfo();
+        self::assertSame($token, $debugInfo['token']);
+        self::assertSame('[REDACTED]', $debugInfo['plaintextToken']);
+        $printed = print_r($issued, true);
+        self::assertStringContainsString('[REDACTED]', $printed);
+        self::assertStringNotContainsString($plaintext, $printed);
     }
 
     public function testRoleDisplayLabelPrefersLabelThenNameThenId(): void

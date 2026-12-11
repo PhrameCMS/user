@@ -29,12 +29,20 @@ final class ActorLabelResolver
             return '';
         }
 
-        if (array_key_exists($trimmedId, $this->cache)) {
-            return $this->cache[$trimmedId];
+        $key = self::cacheKey($trimmedId, $actorType);
+        if (array_key_exists($key, $this->cache)) {
+            return $this->cache[$key];
+        }
+
+        if ($actorType === null) {
+            $fallback = $this->findTypedCachedLabel($trimmedId);
+            if ($fallback !== null) {
+                return $fallback;
+            }
         }
 
         $resolved = $this->lookup($trimmedId, $actorType);
-        $this->cache[$trimmedId] = $resolved;
+        $this->cache[$key] = $resolved;
 
         return $resolved;
     }
@@ -56,7 +64,7 @@ final class ActorLabelResolver
             $label = trim($actor->displayLabel());
             $actorId = trim($actor->id());
             if ($label !== '' && $label !== $actorId) {
-                $this->cache[$actorId] = $label;
+                $this->cache[self::cacheKey($actorId, $actor->type()->value)] = $label;
 
                 return $label;
             }
@@ -76,7 +84,7 @@ final class ActorLabelResolver
             $trimmedId = trim($id);
             $trimmedLabel = trim($label);
             if ($trimmedId !== '' && $trimmedLabel !== '') {
-                $this->cache[$trimmedId] = $trimmedLabel;
+                $this->cache[self::cacheKey($trimmedId, null)] = $trimmedLabel;
             }
         }
     }
@@ -87,7 +95,7 @@ final class ActorLabelResolver
     public function preloadUsers(iterable $users): void
     {
         foreach ($users as $user) {
-            $this->cache[$user->id] = $user->displayLabel();
+            $this->cache[self::cacheKey($user->id, ActorType::Human->value)] = $user->displayLabel();
         }
     }
 
@@ -97,7 +105,7 @@ final class ActorLabelResolver
     public function preloadAgentTokens(iterable $tokens): void
     {
         foreach ($tokens as $token) {
-            $this->cache[$token->id] = $token->displayLabel();
+            $this->cache[self::cacheKey($token->id, ActorType::Agent->value)] = $token->displayLabel();
         }
     }
 
@@ -145,5 +153,25 @@ final class ActorLabelResolver
         $token = $this->agentTokenRepository?->findById($actorId);
 
         return $token?->displayLabel();
+    }
+
+    private function findTypedCachedLabel(string $trimmedId): ?string
+    {
+        if (str_starts_with($trimmedId, 'usr_')) {
+            return $this->cache[self::cacheKey($trimmedId, ActorType::Human->value)] ?? null;
+        }
+
+        if (str_starts_with($trimmedId, 'tok_')) {
+            return $this->cache[self::cacheKey($trimmedId, ActorType::Agent->value)] ?? null;
+        }
+
+        return $this->cache[self::cacheKey($trimmedId, ActorType::Human->value)]
+            ?? $this->cache[self::cacheKey($trimmedId, ActorType::Agent->value)]
+            ?? null;
+    }
+
+    private static function cacheKey(string $trimmedId, ?string $actorType): string
+    {
+        return ($actorType ?? '*') . "\0" . $trimmedId;
     }
 }

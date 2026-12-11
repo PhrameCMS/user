@@ -440,6 +440,38 @@ final class ActorLabelResolverTest extends TestCase
         self::assertSame('container-bot', $resolver->resolve('tok_container'));
     }
 
+    public function testCacheKeysAreScopedByActorTypeToPreventCrossTypeCollisions(): void
+    {
+        $now = new DateTimeImmutable('2026-12-11T10:00:00Z', new DateTimeZone('UTC'));
+        /** @var array<string, int> $userCalls */
+        $userCalls = [];
+        /** @var array<string, int> $tokenCalls */
+        $tokenCalls = [];
+
+        $sharedUser = new User('shared_id', 'alice.human', 'alice@example.test', true, [], $now, $now);
+        $sharedToken = new AgentToken('shared_id', 'bot.agent', 'phm_agent_sh', ['user.read'], null, null, null, null, $now);
+
+        $resolver = new ActorLabelResolver(
+            $this->createSpyUserRepository([$sharedUser], $userCalls),
+            $this->createSpyAgentTokenRepository([$sharedToken], $tokenCalls),
+        );
+
+        // Resolving human, agent, and system with the exact same ID must not collide in cache
+        self::assertSame('alice.human', $resolver->resolve('shared_id', ActorType::Human->value));
+        self::assertSame('bot.agent', $resolver->resolve('shared_id', ActorType::Agent->value));
+        self::assertSame('shared_id', $resolver->resolve('shared_id', ActorType::System->value));
+        self::assertSame(['shared_id' => 1], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // Preloading a user must not pollute an explicit agent lookup for the same ID
+        $resolver->clear();
+        $resolver->preloadUsers([$sharedUser]);
+        self::assertSame('alice.human', $resolver->resolve('shared_id', ActorType::Human->value));
+        self::assertSame('bot.agent', $resolver->resolve('shared_id', ActorType::Agent->value));
+        self::assertSame(['shared_id' => 1], $userCalls);
+        self::assertSame(['shared_id' => 2], $tokenCalls);
+    }
+
     /**
      * @param list<User> $users
      * @param array<string, int> $calls

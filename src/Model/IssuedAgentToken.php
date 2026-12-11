@@ -13,4 +13,15 @@ final readonly class IssuedAgentToken
         #[SensitiveParameter]
         public string $plaintextToken,
     ) {}
+
+    /**
+     * @return array{token: AgentToken, plaintextToken: string}
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'token' => $this->token,
+            'plaintextToken' => '[REDACTED]',
+        ];
+    }
 }

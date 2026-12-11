@@ -520,6 +520,112 @@ final class BearerAuthMiddlewareTest extends TestCase
         }
     }
 
+    public function testSessionIdHeaderValidationAcceptsMax191BytesAndRejectsMalformedWith400(): void
+    {
+        $psr17 = $this->psr17;
+        $issued = $this->tokenManager->issue('sess-check-bot', ['entity.read'], id: 'tok-sess-check');
+
+        // Exact 191-byte printable ASCII X-Session-Id succeeds
+        $maxSessionId = str_repeat('s', BearerAuthMiddleware::MAX_SESSION_ID_LENGTH);
+        $validHandler = $this->createSpyHandler();
+        $validResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '/api/articles')
+                ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken)
+                ->withHeader('X-Session-Id', $maxSessionId),
+            $validHandler,
+        );
+        self::assertSame(200, $validResponse->getStatusCode());
+        self::assertTrue($validHandler->called);
+        self::assertInstanceOf(AuthenticatedActor::class, $validHandler->capturedActor);
+        self::assertSame($maxSessionId, $validHandler->capturedActor->sessionId());
+
+        // > 191 bytes, HTAB control char, invalid UTF-8 (obs-text), and duplicate headers via PSR-7 return 400 RFC 9457
+        $psr7InvalidSessionHeaderSets = [
+            [str_repeat('s', BearerAuthMiddleware::MAX_SESSION_ID_LENGTH + 1)],
+            ["sess\ttab"],
+            ["sess-\xFF\xFE-bad-utf8"],
+            ['sess-one', 'sess-two'],
+        ];
+
+        foreach ($psr7InvalidSessionHeaderSets as $headerValues) {
+            $badHandler = $this->createSpyHandler();
+            $request = $psr17->createServerRequest('GET', '/api/articles')
+                ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken);
+            foreach ($headerValues as $value) {
+                $request = $request->withAddedHeader('X-Session-Id', $value);
+            }
+
+            $response = $this->middleware->process($request, $badHandler);
+            $this->assertBadSessionIdResponse($response, $badHandler, '/api/articles', $issued->plaintextToken);
+        }
+
+        // Control bytes rejected by Nyholm RFC 7230 validation are still guarded inside BearerAuthMiddleware
+        $baseAuthedRequest = $psr17->createServerRequest('GET', '/api/articles')
+            ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken);
+        foreach (["sess\x00null", "sess\x1Funit", "sess\x7Fdel", "sess\nline"] as $rawControlSessionId) {
+            $badHandler = $this->createSpyHandler();
+            $stubRequest = $this->withRawSessionIdHeader($baseAuthedRequest, [$rawControlSessionId]);
+            $response = $this->middleware->process($stubRequest, $badHandler);
+            $this->assertBadSessionIdResponse($response, $badHandler, '/api/articles', $issued->plaintextToken);
+        }
+
+        // Empty URI path omits instance field on 400
+        $emptyPathHandler = $this->createSpyHandler();
+        $emptyPathResponse = $this->middleware->process(
+            $psr17->createServerRequest('GET', '')
+                ->withHeader('Authorization', 'Bearer ' . $issued->plaintextToken)
+                ->withHeader('X-Session-Id', str_repeat('x', BearerAuthMiddleware::MAX_SESSION_ID_LENGTH + 1)),
+            $emptyPathHandler,
+        );
+        self::assertFalse($emptyPathHandler->called);
+        self::assertSame(400, $emptyPathResponse->getStatusCode());
+        $emptyPathJson = json_decode((string) $emptyPathResponse->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($emptyPathJson);
+        self::assertArrayNotHasKey('instance', $emptyPathJson);
+    }
+
+    private function assertBadSessionIdResponse(
+        ResponseInterface $response,
+        SpyRequestHandler $handler,
+        string $expectedInstance,
+        string $forbiddenSecret,
+    ): void {
+        self::assertFalse($handler->called);
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame(BearerAuthMiddleware::PROBLEM_CONTENT_TYPE, $response->getHeaderLine('Content-Type'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+
+        $rawBody = (string) $response->getBody();
+        self::assertStringNotContainsString($forbiddenSecret, $rawBody);
+        $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertSame(BearerAuthMiddleware::BAD_REQUEST_TYPE, $decoded['type'] ?? null);
+        self::assertSame('Bad Request', $decoded['title'] ?? null);
+        self::assertSame(400, $decoded['status'] ?? null);
+        self::assertSame('Invalid X-Session-Id header.', $decoded['detail'] ?? null);
+        self::assertSame($expectedInstance, $decoded['instance'] ?? null);
+    }
+
+    /**
+     * @param list<string> $values
+     */
+    private function withRawSessionIdHeader(ServerRequestInterface $inner, array $values): ServerRequestInterface
+    {
+        $stub = self::createStub(ServerRequestInterface::class);
+        $stub->method('withoutAttribute')->willReturnCallback(static fn(): ServerRequestInterface => $stub);
+        $stub->method('getAttribute')->willReturnCallback(
+            static fn(string $name, mixed $default = null): mixed => $inner->getAttribute($name, $default),
+        );
+        $stub->method('getHeader')->willReturnCallback(
+            static fn(string $name): array => strcasecmp($name, BearerAuthMiddleware::SESSION_ID_HEADER) === 0
+                ? $values
+                : $inner->getHeader($name),
+        );
+        $stub->method('getUri')->willReturn($inner->getUri());
+
+        return $stub;
+    }
+
     private function createSpyHandler(): SpyRequestHandler
     {
         return new SpyRequestHandler($this->psr17);
@@ -532,6 +638,7 @@ final class BearerAuthMiddlewareTest extends TestCase
     ): string {
         self::assertSame(401, $response->getStatusCode());
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
         self::assertSame('Bearer', $response->getHeaderLine('WWW-Authenticate'));
 
         $rawBody = (string) $response->getBody();

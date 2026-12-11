@@ -44,7 +44,9 @@ final readonly class AuthenticatedActor implements ActorInterface, DisplayableIn
         return $this->id === self::ANONYMOUS_ACTOR_ID
             && $this->type === ActorType::Human
             && $this->roleIds === [self::ANONYMOUS_ROLE_ID]
-            && $this->scopes === [];
+            && $this->scopes === []
+            && $this->sessionId === null
+            && $this->onBehalfOf === null;
     }
 
     public function id(): string

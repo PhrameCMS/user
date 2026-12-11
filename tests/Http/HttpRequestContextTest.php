@@ -150,5 +150,37 @@ final class HttpRequestContextTest extends TestCase
                 self::assertSame('HTTP request correlation ID must not be empty.', $e->getMessage());
             }
         }
+
+        // Exact 191-byte boundary succeeds
+        $maxValid = str_repeat('c', HttpRequestContext::MAX_CORRELATION_ID_LENGTH);
+        $maxCtx = new HttpRequestContext(actor: $actor, session: null, correlationId: $maxValid);
+        self::assertSame($maxValid, $maxCtx->correlationId);
+
+        // > 191 bytes, control characters, and invalid UTF-8 are rejected both directly and via fromRequest()
+        $psr17 = new Psr17Factory();
+        foreach ([
+            str_repeat('c', HttpRequestContext::MAX_CORRELATION_ID_LENGTH + 1),
+            "corr\nid",
+            "corr\x00id",
+            "corr\x7Fid",
+            "corr-\xFF\xFE",
+        ] as $invalidCorrelationId) {
+            try {
+                new HttpRequestContext(actor: $actor, session: null, correlationId: $invalidCorrelationId);
+                self::fail('Expected UserException for invalid correlation ID.');
+            } catch (UserException $e) {
+                self::assertStringContainsString('191', $e->getMessage());
+            }
+
+            $request = $psr17->createServerRequest('GET', '/portal')
+                ->withAttribute(BearerAuthMiddleware::ACTOR_ATTRIBUTE, $actor)
+                ->withAttribute(HttpRequestContext::CORRELATION_ID_ATTRIBUTE, $invalidCorrelationId);
+            try {
+                HttpRequestContext::fromRequest($request);
+                self::fail('Expected UserException from fromRequest() for invalid correlation ID.');
+            } catch (UserException $e) {
+                self::assertStringContainsString('191', $e->getMessage());
+            }
+        }
     }
 }

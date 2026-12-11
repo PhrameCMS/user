@@ -485,4 +485,33 @@ final class DatabaseAuditLoggerTest extends TestCase
         self::assertSame(1, $denoisedResult->total);
         self::assertSame(['aud-old-agent'], array_map(static fn(AuditRecord $r): string => $r->id, $denoisedResult->records));
     }
+
+    public function testAppendSubstitutesInvalidUtf8BytesInMetadataAndPreservesRedaction(): void
+    {
+        $now = new DateTimeImmutable('2026-12-11T12:00:00+00:00', new DateTimeZone('UTC'));
+
+        $this->logger->append(new AuditRecord(
+            id: 'aud-invalid-utf8',
+            occurredAt: $now,
+            actorId: 'usr-1',
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'user.update',
+            target: null,
+            dryRun: false,
+            success: false,
+            metadata: [
+                'error' => "User \"\xFF\xFE\" was not found.",
+                'password' => "secret-\xFF-pw",
+            ],
+        ));
+
+        $records = $this->logger->recent(limit: 5, operation: 'user.update');
+        self::assertCount(1, $records);
+        self::assertSame('aud-invalid-utf8', $records[0]->id);
+        self::assertSame('[REDACTED]', $records[0]->metadata['password']);
+        self::assertIsString($records[0]->metadata['error']);
+        self::assertStringContainsString("\u{FFFD}", $records[0]->metadata['error']);
+    }
 }

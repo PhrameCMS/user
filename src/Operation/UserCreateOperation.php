@@ -16,12 +16,14 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
+use PhrameCms\User\Security\PasswordHasher;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
 
 final readonly class UserCreateOperation implements OperationInterface
 {
     public const string NAME = 'user.create';
+    public const int MIN_PASSWORD_LENGTH = PasswordHasher::MIN_PASSWORD_LENGTH;
 
     private ClockInterface $clock;
 
@@ -45,7 +47,7 @@ final readonly class UserCreateOperation implements OperationInterface
                     'id' => OperationSupport::idSchema(),
                     'username' => OperationSupport::labelSchema(),
                     'email' => ['type' => 'string', 'minLength' => 3, 'maxLength' => 191],
-                    'password' => ['type' => ['string', 'null'], 'minLength' => 1],
+                    'password' => ['type' => ['string', 'null'], 'minLength' => self::MIN_PASSWORD_LENGTH],
                     'active' => ['type' => 'boolean'],
                     'role_ids' => [
                         'type' => 'array',
@@ -71,7 +73,7 @@ final readonly class UserCreateOperation implements OperationInterface
     /**
      * @param array<string, mixed> $input
      */
-    public function execute(array $input, ExecutionContext $context): OperationResult
+    public function execute(#[SensitiveParameter] array $input, ExecutionContext $context): OperationResult
     {
         $username = trim(OperationSupport::requireNonEmptyString($input, 'username'));
         $email = User::normalizeEmail(OperationSupport::requireNonEmptyString($input, 'email'));
@@ -154,12 +156,16 @@ final readonly class UserCreateOperation implements OperationInterface
 
         $passwordHash = null;
         if (array_key_exists('password', $input) && $input['password'] !== null) {
-            if (!is_string($input['password']) || $input['password'] === '') {
-                throw OperationSupport::validationError('/password', 'Password must be a non-empty string.', 'minLength');
+            if (!is_string($input['password']) || strlen($input['password']) < self::MIN_PASSWORD_LENGTH) {
+                throw OperationSupport::validationError(
+                    '/password',
+                    sprintf('Password must be a string of at least %d characters.', self::MIN_PASSWORD_LENGTH),
+                    'minLength',
+                );
             }
 
             if (!$context->dryRun) {
-                $passwordHash = self::hashPassword($input['password']);
+                $passwordHash = PasswordHasher::hash($input['password']);
             }
         }
 
@@ -197,10 +203,5 @@ final readonly class UserCreateOperation implements OperationInterface
             beforeHash: null,
             afterHash: OperationSupport::hashPayload($userArray),
         );
-    }
-
-    private static function hashPassword(#[SensitiveParameter] string $plaintextPassword): string
-    {
-        return password_hash($plaintextPassword, PASSWORD_ARGON2ID);
     }
 }

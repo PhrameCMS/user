@@ -14,6 +14,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use SensitiveParameter;
 
 final readonly class BearerAuthMiddleware implements MiddlewareInterface
 {
@@ -21,8 +22,10 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
     public const string ANONYMOUS_ATTRIBUTE = 'phrame.anonymous';
     public const string ROUTE_ATTRIBUTE = 'phrame.route';
     public const string SESSION_ID_HEADER = 'X-Session-Id';
+    public const int MAX_SESSION_ID_LENGTH = 191;
     public const string PROBLEM_CONTENT_TYPE = 'application/problem+json';
     public const string UNAUTHORIZED_TYPE = 'https://phramecms.dev/problems/unauthorized';
+    public const string BAD_REQUEST_TYPE = 'https://phramecms.dev/problems/bad-request';
 
     public function __construct(
         private TokenAuthenticatorInterface $authenticator,
@@ -67,8 +70,10 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
             return $this->unauthorizedResponse($request, 'Invalid authorization header.');
         }
 
-        $rawSessionId = trim($request->getHeaderLine(self::SESSION_ID_HEADER));
-        $sessionId = $rawSessionId !== '' ? $rawSessionId : null;
+        $sessionId = self::extractSessionId($request);
+        if ($sessionId === false) {
+            return $this->badRequestResponse($request, 'Invalid X-Session-Id header.');
+        }
 
         try {
             $actor = $this->authenticator->authenticate($bearerToken, $sessionId);
@@ -79,7 +84,7 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
         return $handler->handle($request->withAttribute(self::ACTOR_ATTRIBUTE, $actor));
     }
 
-    private static function extractBearerToken(string $headerValue): ?string
+    private static function extractBearerToken(#[SensitiveParameter] string $headerValue): ?string
     {
         $trimmed = trim($headerValue);
         if (preg_match('/\ABearer[ \t]+([^\s]+)\z/i', $trimmed, $matches) !== 1) {
@@ -87,6 +92,33 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
         }
 
         return $matches[1];
+    }
+
+    private static function extractSessionId(ServerRequestInterface $request): string|false|null
+    {
+        $sessionIdHeaders = $request->getHeader(self::SESSION_ID_HEADER);
+        if ($sessionIdHeaders === []) {
+            return null;
+        }
+
+        if (count($sessionIdHeaders) > 1) {
+            return false;
+        }
+
+        $rawSessionId = trim($sessionIdHeaders[0]);
+        if ($rawSessionId === '') {
+            return null;
+        }
+
+        if (
+            strlen($rawSessionId) > self::MAX_SESSION_ID_LENGTH
+            || preg_match('/[\x00-\x1F\x7F]/', $rawSessionId) === 1
+            || preg_match('//u', $rawSessionId) !== 1
+        ) {
+            return false;
+        }
+
+        return $rawSessionId;
     }
 
     private static function isPublicRoute(ServerRequestInterface $request): bool
@@ -153,7 +185,34 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
         return $this->responseFactory
             ->createResponse(401)
             ->withHeader('Content-Type', self::PROBLEM_CONTENT_TYPE)
+            ->withHeader('Cache-Control', 'no-store')
             ->withHeader('WWW-Authenticate', 'Bearer')
+            ->withBody($this->streamFactory->createStream($payload));
+    }
+
+    private function badRequestResponse(ServerRequestInterface $request, string $detail): ResponseInterface
+    {
+        $problem = [
+            'type' => self::BAD_REQUEST_TYPE,
+            'title' => 'Bad Request',
+            'status' => 400,
+            'detail' => $detail,
+        ];
+
+        $path = $request->getUri()->getPath();
+        if ($path !== '') {
+            $problem['instance'] = $path;
+        }
+
+        $payload = json_encode(
+            $problem,
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+        );
+
+        return $this->responseFactory
+            ->createResponse(400)
+            ->withHeader('Content-Type', self::PROBLEM_CONTENT_TYPE)
+            ->withHeader('Cache-Control', 'no-store')
             ->withBody($this->streamFactory->createStream($payload));
     }
 }

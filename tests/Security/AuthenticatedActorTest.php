@@ -189,5 +189,21 @@ final class AuthenticatedActorTest extends TestCase
             scopes: ['entity.content.article.read_published'],
             roleIds: [AuthenticatedActor::ANONYMOUS_ROLE_ID],
         ))->isAnonymous());
+
+        self::assertFalse((new AuthenticatedActor(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            type: ActorType::Human,
+            scopes: [],
+            sessionId: 'sess-123',
+            roleIds: [AuthenticatedActor::ANONYMOUS_ROLE_ID],
+        ))->isAnonymous());
+
+        self::assertFalse((new AuthenticatedActor(
+            id: AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+            type: ActorType::Human,
+            scopes: [],
+            onBehalfOf: 'usr-admin',
+            roleIds: [AuthenticatedActor::ANONYMOUS_ROLE_ID],
+        ))->isAnonymous());
     }
 }
