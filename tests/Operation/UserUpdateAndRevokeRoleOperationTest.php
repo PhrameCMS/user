@@ -253,6 +253,7 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
 
         $admin1 = new AuthenticatedActor('usr-admin-1', ActorType::Human, roleIds: ['role-super']);
         $agentWriter = new AuthenticatedActor('tok-writer', ActorType::Agent, scopes: ['user.write']);
+        $superAgent = new AuthenticatedActor('tok-super', ActorType::Agent, scopes: ['*']);
 
         // 1. Actor cannot deactivate themselves (even on dry_run)
         $this->assertThrows(UserException::class, static function () use ($bus, $admin1): void {
@@ -271,12 +272,21 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         ));
         self::assertTrue($selfEmail->data['updated']);
 
-        // 2. Agent with user.write CANNOT deactivate the last active admin (inactive admin does not count!)
-        $this->assertThrows(UserException::class, static function () use ($bus, $agentWriter): void {
+        // 2a. Agent with user.write-only is denied by privilege dominance when targeting super-admin
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $agentWriter): void {
             $bus->execute(new OperationRequest(
                 operation: 'user.update',
                 input: ['user_id' => 'usr-admin-1', 'active' => false],
-                context: new ExecutionContext($agentWriter, 'corr-last-admin-block'),
+                context: new ExecutionContext($agentWriter, 'corr-writer-dominance-block'),
+            ));
+        });
+
+        // 2b. Super-admin agent CANNOT deactivate the last active admin (inactive admin does not count!)
+        $this->assertThrows(UserException::class, static function () use ($bus, $superAgent): void {
+            $bus->execute(new OperationRequest(
+                operation: 'user.update',
+                input: ['user_id' => 'usr-admin-1', 'active' => false],
+                context: new ExecutionContext($superAgent, 'corr-last-admin-block'),
             ));
         });
 
@@ -300,6 +310,124 @@ final class UserUpdateAndRevokeRoleOperationTest extends TestCase
         ));
         self::assertTrue($deactivatedAdmin2->data['updated']);
         self::assertFalse($users->findById('usr-admin-2')?->active);
+    }
+
+    public function testUserUpdatePrivilegeDominanceEnforcedForEmailAndActive(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-11T10:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $sessions = $this->getService($container, SessionRepositoryInterface::class);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-super', 'super', 'Super Admin', ['*']));
+        $roles->save(new Role('role-uadmin', 'uadmin', 'User Admin', ['user.write', 'user.admin']));
+        $roles->save(new Role('role-writer', 'writer', 'User Writer', ['user.write']));
+
+        $users->save(new User('usr-super-1', 'super1', 'super1@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-super-2', 'super2', 'super2@example.com', true, ['role-super'], $now, $now));
+        $users->save(new User('usr-super-off', 'super_off', 'super_off@example.com', false, ['role-super'], $now, $now));
+        $users->save(new User('usr-uadmin', 'uadmin', 'uadmin@example.com', true, ['role-uadmin'], $now, $now));
+        $users->save(new User('usr-writer', 'writer', 'writer@example.com', true, ['role-writer'], $now, $now));
+        $users->save(new User('usr-plain', 'plain', 'plain@example.com', true, [], $now, $now));
+
+        $humanWriter = new AuthenticatedActor('usr-writer', ActorType::Human, roleIds: ['role-writer']);
+        $agentWriter = new AuthenticatedActor('tok-writer', ActorType::Agent, scopes: ['user.write'], onBehalfOf: 'usr-super-1');
+        $humanUadmin = new AuthenticatedActor('usr-uadmin', ActorType::Human, roleIds: ['role-uadmin']);
+        $super1 = new AuthenticatedActor('usr-super-1', ActorType::Human, roleIds: ['role-super']);
+
+        // 1. user.write-only actors (human & agent) cannot change email, deactivate non-last admin, or reactivate inactive super-admin
+        $blockedPayloads = [
+            ['user_id' => 'usr-super-2', 'email' => 'hijack@example.com'],
+            ['user_id' => 'usr-super-2', 'active' => false],
+            ['user_id' => 'usr-super-off', 'active' => true],
+            ['user_id' => 'usr-uadmin', 'email' => 'hijack-ua@example.com'],
+        ];
+
+        foreach ([$humanWriter, $agentWriter] as $writer) {
+            foreach ($blockedPayloads as $payload) {
+                foreach ([false, true] as $dryRun) {
+                    $this->assertThrows(AuthorizationException::class, static function () use ($bus, $writer, $payload, $dryRun): void {
+                        $bus->execute(new OperationRequest(
+                            operation: 'user.update',
+                            input: $payload,
+                            context: new ExecutionContext($writer, 'corr-upd-dom-deny', dryRun: $dryRun),
+                        ));
+                    });
+                }
+            }
+        }
+
+        // Verify untouched state
+        self::assertSame('super2@example.com', $users->findById('usr-super-2')?->email);
+        self::assertTrue($users->findById('usr-super-2')?->active);
+        self::assertFalse($users->findById('usr-super-off')?->active);
+
+        // 2. user.write-only actor CAN update a role-less user (and their own email)
+        $plainUpdated = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-plain', 'email' => 'plain.new@example.com', 'active' => false],
+            context: new ExecutionContext($agentWriter, 'corr-upd-plain-ok'),
+        ));
+        self::assertTrue($plainUpdated->data['updated']);
+
+        $selfEmail = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-writer', 'email' => 'writer.new@example.com'],
+            context: new ExecutionContext($humanWriter, 'corr-upd-writer-self'),
+        ));
+        self::assertTrue($selfEmail->data['updated']);
+
+        // 3. user.admin (without '*') cannot update super-admin, but CAN update writer (dryRun & live)
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $humanUadmin): void {
+            $bus->execute(new OperationRequest(
+                operation: 'user.update',
+                input: ['user_id' => 'usr-super-2', 'email' => 'uadmin-takeover@example.com'],
+                context: new ExecutionContext($humanUadmin, 'corr-uadmin-super-deny'),
+            ));
+        });
+
+        $uadminDry = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-writer', 'email' => 'writer.by.uadmin@example.com'],
+            context: new ExecutionContext($humanUadmin, 'corr-uadmin-writer-dry', dryRun: true),
+        ));
+        self::assertTrue($uadminDry->dryRun);
+
+        $uadminLive = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-writer', 'email' => 'writer.by.uadmin@example.com'],
+            context: new ExecutionContext($humanUadmin, 'corr-uadmin-writer-live'),
+        ));
+        self::assertTrue($uadminLive->data['updated']);
+
+        // 4. Super-admin (*) succeeds updating another super-admin (dryRun & live)
+        $superDry = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-super-2', 'email' => 'super2.new@example.com', 'active' => false],
+            context: new ExecutionContext($super1, 'corr-super-upd-dry', dryRun: true),
+        ));
+        self::assertTrue($superDry->dryRun);
+
+        $superLive = $bus->execute(new OperationRequest(
+            operation: 'user.update',
+            input: ['user_id' => 'usr-super-2', 'email' => 'super2.new@example.com', 'active' => false],
+            context: new ExecutionContext($super1, 'corr-super-upd-live'),
+        ));
+        self::assertTrue($superLive->data['updated']);
+        self::assertFalse($users->findById('usr-super-2')?->active);
+
+        // 5. Trusted System actor succeeds on direct execution
+        $directUpdate = new UserUpdateOperation($users, $roles, $sessions, $clock);
+        $sysRes = $directUpdate->execute(
+            ['user_id' => 'usr-super-1', 'email' => 'super1.sys@example.com'],
+            new ExecutionContext(new AuthenticatedActor('system', ActorType::System), 'corr-sys-upd'),
+        );
+        self::assertTrue($sysRes->data['updated']);
     }
 
     public function testUserRevokeRoleHappyPathIdempotencyDryRunAndLastAdminGuardrails(): void

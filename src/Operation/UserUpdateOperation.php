@@ -15,6 +15,7 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\User;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 use Psr\Clock\ClockInterface;
 
 final readonly class UserUpdateOperation implements OperationInterface
@@ -102,6 +103,15 @@ final readonly class UserUpdateOperation implements OperationInterface
         if ($user === null) {
             throw new UserException(sprintf('User "%s" was not found.', $userId));
         }
+
+        ActorAuthorizationResolver::assertActorDominatesUser(
+            actor: $context->actor,
+            targetUser: $user,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['user.write'],
+        );
 
         if ($email !== null && $email !== $user->email) {
             $existingByEmail = $this->users->findByEmail($email);
