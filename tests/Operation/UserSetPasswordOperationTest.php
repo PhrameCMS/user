@@ -18,14 +18,17 @@ use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\User\Audit\DatabaseAuditLogger;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\OneTimeLoginPurpose;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
+use PhrameCms\User\Repository\DatabaseOneTimeLoginTokenRepository;
 use PhrameCms\User\Repository\DatabaseRoleRepository;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AuthenticatedActor;
+use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
 use PhrameCms\User\Security\SessionManager;
 use PhrameCms\User\Tests\Support\FixedClock;
@@ -449,12 +452,62 @@ final class UserSetPasswordOperationTest extends TestCase
         self::assertTrue($sysReset->data['password_updated']);
     }
 
+    public function testPendingOneTimeLoginTokensRevokedOnLiveResetAndUntouchedOnDryRunOrKeepSessions(): void
+    {
+        $env = $this->createEnvironment();
+        $this->seedUser($env['users'], 'usr-alice', 'alice', 'InitialPass123!');
+        $this->seedUser($env['users'], 'usr-bob', 'bob', 'InitialPass123!');
+
+        $aliceLoginToken = $env['oneTimeLoginManager']->issue('usr-alice', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
+        $aliceResetToken = $env['oneTimeLoginManager']->issue('usr-alice', OneTimeLoginPurpose::PasswordReset, ttlSeconds: 3600);
+        $bobLoginToken = $env['oneTimeLoginManager']->issue('usr-bob', OneTimeLoginPurpose::Login, ttlSeconds: 3600);
+
+        // 1. dryRun: true leaves all pending OTL tokens untouched
+        $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['username' => 'alice', 'password' => 'DryRunPass123!', 'revoke_sessions' => true],
+            context: new ExecutionContext($this->writerActor(), 'corr-otl-dry', dryRun: true),
+        ));
+        self::assertSame($aliceLoginToken->token->id, $env['oneTimeLoginManager']->peek($aliceLoginToken->plaintextToken)->id);
+        self::assertSame($aliceResetToken->token->id, $env['oneTimeLoginManager']->peek($aliceResetToken->plaintextToken)->id);
+
+        // 2. Live execution with revoke_sessions: false leaves pending OTL tokens untouched
+        $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['username' => 'alice', 'password' => 'KeepSessionPass123!', 'revoke_sessions' => false],
+            context: new ExecutionContext($this->writerActor(), 'corr-otl-keep'),
+        ));
+        self::assertSame($aliceLoginToken->token->id, $env['oneTimeLoginManager']->peek($aliceLoginToken->plaintextToken)->id);
+        self::assertSame($aliceResetToken->token->id, $env['oneTimeLoginManager']->peek($aliceResetToken->plaintextToken)->id);
+
+        // 3. Live execution with revoke_sessions: true revokes all pending OTL tokens for target user only
+        $env['bus']->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: ['username' => 'alice', 'password' => 'RevokeAllPass123!'],
+            context: new ExecutionContext($this->writerActor(), 'corr-otl-revoke'),
+        ));
+
+        foreach ([$aliceLoginToken, $aliceResetToken] as $revokedToken) {
+            try {
+                $env['oneTimeLoginManager']->redeem($revokedToken->plaintextToken);
+                self::fail('Expected TokenRevokedException after password reset.');
+            } catch (TokenRevokedException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // Bob's pending token must remain untouched
+        self::assertSame($bobLoginToken->token->id, $env['oneTimeLoginManager']->peek($bobLoginToken->plaintextToken)->id);
+    }
+
     /**
      * @return array{
      *     clock: FixedClock,
      *     users: DatabaseUserRepository,
      *     roles: DatabaseRoleRepository,
      *     sessions: DatabaseSessionRepository,
+     *     oneTimeTokens: DatabaseOneTimeLoginTokenRepository,
+     *     oneTimeLoginManager: OneTimeLoginManager,
      *     sessionManager: SessionManager,
      *     audit: DatabaseAuditLogger,
      *     operation: UserSetPasswordOperation,
@@ -471,9 +524,11 @@ final class UserSetPasswordOperationTest extends TestCase
         $users = new DatabaseUserRepository($connection);
         $roles = new DatabaseRoleRepository($connection);
         $sessions = new DatabaseSessionRepository($connection);
+        $oneTimeTokens = new DatabaseOneTimeLoginTokenRepository($connection);
         $audit = new DatabaseAuditLogger($connection);
         $sessionManager = new SessionManager($sessions, $users, $clock);
-        $operation = new UserSetPasswordOperation($users, $roles, $sessions, $clock);
+        $oneTimeLoginManager = new OneTimeLoginManager($oneTimeTokens, $sessions, $users, $clock, $audit);
+        $operation = new UserSetPasswordOperation($users, $roles, $sessions, $clock, $oneTimeTokens);
         $validator = new JsonSchemaValidator();
         $registry = new OperationRegistry([$operation]);
         $bus = new OperationBus(
@@ -488,6 +543,8 @@ final class UserSetPasswordOperationTest extends TestCase
             'users' => $users,
             'roles' => $roles,
             'sessions' => $sessions,
+            'oneTimeTokens' => $oneTimeTokens,
+            'oneTimeLoginManager' => $oneTimeLoginManager,
             'sessionManager' => $sessionManager,
             'audit' => $audit,
             'operation' => $operation,

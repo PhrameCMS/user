@@ -9,6 +9,7 @@ use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
@@ -29,6 +30,7 @@ final readonly class UserUpdateOperation implements OperationInterface
         private RoleRepositoryInterface $roles,
         private SessionRepositoryInterface $sessions,
         ?ClockInterface $clock = null,
+        private ?OneTimeLoginTokenRepositoryInterface $oneTimeTokens = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
     }
@@ -159,6 +161,7 @@ final readonly class UserUpdateOperation implements OperationInterface
 
             if ($isDeactivating) {
                 $this->sessions->revokeAllForUser($user->id, $now);
+                $this->oneTimeTokens?->revokeAllForUser($user->id, $now);
             }
         }
 
