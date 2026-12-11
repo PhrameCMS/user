@@ -7,6 +7,7 @@ namespace PhrameCms\User;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Database\Contract\ConnectionInterface;
@@ -145,6 +146,7 @@ final readonly class UserModule implements ModuleInterface
             ),
         );
         $builder->alias(PolicyEnforcerInterface::class, RbacPolicyEnforcer::class);
+        $builder->alias(OperationVisibilityEnforcerInterface::class, RbacPolicyEnforcer::class);
 
         $builder->singleton(
             AgentTokenManager::class,

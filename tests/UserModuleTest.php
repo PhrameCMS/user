@@ -11,6 +11,7 @@ use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\ContainerException;
@@ -87,6 +88,11 @@ final class UserModuleTest extends TestCase
         $container = $kernel->container();
 
         self::assertInstanceOf(RbacPolicyEnforcer::class, $container->get(PolicyEnforcerInterface::class));
+        self::assertInstanceOf(RbacPolicyEnforcer::class, $container->get(OperationVisibilityEnforcerInterface::class));
+        self::assertSame(
+            $container->get(PolicyEnforcerInterface::class),
+            $container->get(OperationVisibilityEnforcerInterface::class),
+        );
         self::assertInstanceOf(DatabaseAuditLogger::class, $container->get(AuditLoggerInterface::class));
         self::assertInstanceOf(DatabaseAuditLogger::class, $container->get(AuditRepositoryInterface::class));
         self::assertSame(
