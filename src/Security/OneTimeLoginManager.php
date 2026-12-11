@@ -12,6 +12,7 @@ use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
+use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\AuthenticationException;
@@ -19,12 +20,10 @@ use PhrameCms\User\Exception\TokenExpiredException;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\IssuedOneTimeLoginToken;
-use PhrameCms\User\Model\IssuedSession;
 use PhrameCms\User\Model\OneTimeLoginPurpose;
 use PhrameCms\User\Model\OneTimeLoginToken;
 use PhrameCms\User\Model\RedeemedOneTimeLogin;
 use PhrameCms\User\Model\User;
-use PhrameCms\User\Model\UserSession;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
 
@@ -127,11 +126,9 @@ final readonly class OneTimeLoginManager implements OneTimeLoginManagerInterface
     public function redeem(
         #[SensitiveParameter]
         string $plaintextToken,
-        int $sessionTtlSeconds = SessionManager::DEFAULT_TTL_SECONDS,
+        int $sessionTtlSeconds = SessionAuthenticatorInterface::DEFAULT_TTL_SECONDS,
     ): RedeemedOneTimeLogin {
-        if ($sessionTtlSeconds <= 0) {
-            throw new UserException('Session TTL must be a positive integer.');
-        }
+        SessionIssuer::assertValidTtl($sessionTtlSeconds);
 
         [$token, $user] = $this->resolveValidToken($plaintextToken);
         $now = $this->clock->now();
@@ -140,24 +137,12 @@ final readonly class OneTimeLoginManager implements OneTimeLoginManagerInterface
             throw new TokenRevokedException('One-time login token has already been used.');
         }
 
-        $sessionExpiresAt = $now->add(new DateInterval(sprintf('PT%dS', $sessionTtlSeconds)));
-        $plaintextSessionToken = bin2hex(random_bytes(32));
-        $sessionTokenHash = hash('sha256', $plaintextSessionToken);
-        $csrfToken = bin2hex(random_bytes(32));
-        $sessionId = 'sess_' . bin2hex(random_bytes(16));
-
-        $session = new UserSession(
-            id: $sessionId,
+        $issuedSession = SessionIssuer::issue(
+            sessions: $this->sessions,
             userId: $user->id,
-            csrfToken: $csrfToken,
-            expiresAt: $sessionExpiresAt,
-            revokedAt: null,
-            lastSeenAt: null,
-            createdAt: $now,
-            tokenHash: $sessionTokenHash,
+            ttlSeconds: $sessionTtlSeconds,
+            now: $now,
         );
-
-        $this->sessions->save($session, $sessionTokenHash);
 
         $consumedToken = new OneTimeLoginToken(
             id: $token->id,
@@ -175,7 +160,7 @@ final readonly class OneTimeLoginManager implements OneTimeLoginManagerInterface
             actorId: $user->id,
             actorType: ActorType::Human,
             userId: $user->id,
-            sessionId: $session->id,
+            sessionId: $issuedSession->session->id,
             metadata: [
                 'token_id' => $token->id,
                 'user_id' => $user->id,
@@ -185,7 +170,7 @@ final readonly class OneTimeLoginManager implements OneTimeLoginManagerInterface
         );
 
         return new RedeemedOneTimeLogin(
-            session: new IssuedSession($session, $plaintextSessionToken),
+            session: $issuedSession,
             user: $user,
             token: $consumedToken,
         );

@@ -231,6 +231,14 @@ final class OneTimeLoginManagerAndRepositoryTest extends TestCase
         } catch (UserException) {
             $this->addToAssertionCount(1);
         }
+
+        // Non-positive session TTL must fail before consuming the one-time login token
+        self::assertSame($valid->token->id, $env['manager']->peek($valid->plaintextToken)->id);
+        $redeemed = $env['manager']->redeem($valid->plaintextToken);
+        self::assertSame(
+            $env['clock']->now()->getTimestamp() + SessionManager::DEFAULT_TTL_SECONDS,
+            $redeemed->session->session->expiresAt->getTimestamp(),
+        );
     }
 
     public function testRevokeAllForUserByPurposeAndPurgeExpired(): void

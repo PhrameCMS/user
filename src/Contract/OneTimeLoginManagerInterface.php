@@ -10,7 +10,6 @@ use PhrameCms\User\Model\IssuedOneTimeLoginToken;
 use PhrameCms\User\Model\OneTimeLoginPurpose;
 use PhrameCms\User\Model\OneTimeLoginToken;
 use PhrameCms\User\Model\RedeemedOneTimeLogin;
-use PhrameCms\User\Security\SessionManager;
 use SensitiveParameter;
 
 interface OneTimeLoginManagerInterface
@@ -41,7 +40,7 @@ interface OneTimeLoginManagerInterface
     public function redeem(
         #[SensitiveParameter]
         string $plaintextToken,
-        int $sessionTtlSeconds = SessionManager::DEFAULT_TTL_SECONDS,
+        int $sessionTtlSeconds = SessionAuthenticatorInterface::DEFAULT_TTL_SECONDS,
     ): RedeemedOneTimeLogin;
 
     public function revokeAllForUser(string $userId, ?OneTimeLoginPurpose $purpose = null): void;
