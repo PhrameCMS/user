@@ -10,7 +10,9 @@ use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseSessionRepository;
+use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\OneTimeLoginManager;
 use PhrameCms\User\Security\SessionIssuer;
@@ -43,6 +45,16 @@ final class SessionIssuerTest extends TestCase
         $sessions = new DatabaseSessionRepository($connection);
 
         $now = new DateTimeImmutable('2026-12-11T15:00:00+00:00', new DateTimeZone('UTC'));
+
+        (new DatabaseUserRepository($connection))->save(new User(
+            id: 'usr-1',
+            username: 'user1',
+            email: 'user1@example.com',
+            active: true,
+            roleIds: [],
+            createdAt: $now,
+            updatedAt: $now,
+        ));
 
         $first = SessionIssuer::issue($sessions, 'usr-1', 3600, $now);
         $second = SessionIssuer::issue($sessions, 'usr-1', 3600, $now);

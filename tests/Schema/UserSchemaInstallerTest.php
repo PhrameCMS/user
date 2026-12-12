@@ -81,7 +81,13 @@ final class UserSchemaInstallerTest extends TestCase
         self::assertTrue($schema->hasColumn(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS, 'created_at'));
 
         // Missing any single table causes isInstalled() to return false until repaired by install().
-        foreach ($expectedTables as $table) {
+        foreach ($expectedTables as $index => $table) {
+            // $expectedTables is in creation order (dependencies first): drop dependents before the target
+            // so foreign keys never reference a missing table.
+            foreach (array_reverse(array_slice($expectedTables, $index + 1)) as $dependent) {
+                $schema->dropTableIfExists($dependent);
+            }
+
             $schema->dropTableIfExists($table);
             self::assertFalse($installer->isInstalled(), sprintf('Expected isInstalled() to be false when "%s" is missing.', $table));
             $installer->install();
