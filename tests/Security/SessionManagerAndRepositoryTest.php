@@ -271,22 +271,14 @@ final class SessionManagerAndRepositoryTest extends TestCase
             self::assertNotInstanceOf(TokenRevokedException::class, $e);
         }
 
-        // Session referencing a non-existent user must also reject
-        $orphanToken = str_repeat('b', 64);
-        $orphanHash = hash('sha256', $orphanToken);
-        $this->sessions->save(new UserSession(
-            id: 'sess-orphan',
-            userId: 'usr-does-not-exist',
-            csrfToken: str_repeat('c', 64),
-            expiresAt: $this->clock->now()->modify('+1 hour'),
-            revokedAt: null,
-            lastSeenAt: null,
-            createdAt: $this->clock->now(),
-            tokenHash: $orphanHash,
-        ), $orphanHash);
+        // A valid session whose user no longer resolves (e.g. a user repository without that user) must also reject.
+        // Foreign keys prevent orphaned session rows, so resolve users from an empty repository instead.
+        $emptyConnection = new InMemoryConnection();
+        (new UserSchemaInstaller($emptyConnection))->install();
+        $missingUserManager = new SessionManager($this->sessions, new DatabaseUserRepository($emptyConnection), $this->clock);
 
         $this->expectException(AuthenticationException::class);
-        $this->manager->authenticate($orphanToken);
+        $missingUserManager->authenticate($issued->plaintextToken);
     }
 
     public function testAuthenticateAndLogoutVerifyStoredHashConstantTime(): void
