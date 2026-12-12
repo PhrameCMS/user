@@ -98,23 +98,47 @@ final readonly class RoleUpdateOperation implements OperationInterface
             throw new UserException(sprintf('Role "%s" was not found.', $roleId));
         }
 
+        ActorAuthorizationResolver::assertActorDominatesRole(
+            actor: $context->actor,
+            targetRole: $role,
+            roles: $this->roles,
+            users: $this->users,
+            operation: self::NAME,
+            requiredPermissions: ['role.admin'],
+        );
+
         $newLabel = $label ?? $role->label;
         $newPermissions = $permissions ?? $role->permissions;
 
         if ($permissions !== null) {
-            foreach (['role.admin' => 'role administration', 'user.admin' => 'user administration'] as $protectedPermission => $description) {
+            $protectedPermissions = [
+                'role.admin' => 'role administration',
+                'user.admin' => 'user administration',
+                '*' => 'super-admin wildcard',
+            ];
+
+            foreach ($protectedPermissions as $protectedPermission => $description) {
                 if (
                     OperationSupport::permissionsGrant($role->permissions, $protectedPermission)
                     && !OperationSupport::permissionsGrant($newPermissions, $protectedPermission)
                     && OperationSupport::wouldLockOutActiveRolePermission($this->roles, $this->users, $role->id, $protectedPermission)
                 ) {
-                    throw new UserException(sprintf(
-                        'Cannot remove wildcard or "%s" access from role "%s" (%s) because it is the last active role granting %s access.',
-                        $protectedPermission,
-                        $role->name,
-                        $role->id,
-                        $description,
-                    ));
+                    $message = $protectedPermission === '*'
+                        ? sprintf(
+                            'Cannot remove wildcard "*" access from role "%s" (%s) because it is the last active role granting %s access.',
+                            $role->name,
+                            $role->id,
+                            $description,
+                        )
+                        : sprintf(
+                            'Cannot remove wildcard or "%s" access from role "%s" (%s) because it is the last active role granting %s access.',
+                            $protectedPermission,
+                            $role->name,
+                            $role->id,
+                            $description,
+                        );
+
+                    throw new UserException($message);
                 }
             }
         }

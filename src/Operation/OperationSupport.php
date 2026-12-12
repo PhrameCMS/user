@@ -10,6 +10,7 @@ use PhrameCms\Core\Schema\ValidationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
+use PhrameCms\User\Security\ActorAuthorizationResolver;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
 
 /**
@@ -251,7 +252,7 @@ final class OperationSupport
     public static function permissionsGrant(array $permissions, string $requiredPermission): bool
     {
         foreach ($permissions as $granted) {
-            if (RbacPolicyEnforcer::matchesPermission($granted, $requiredPermission)) {
+            if (ActorAuthorizationResolver::permissionCovers($granted, $requiredPermission)) {
                 return true;
             }
         }
