@@ -94,6 +94,7 @@ final class SensitiveParameterAttributeTest extends TestCase
 
         // Security managers
         yield 'AgentTokenManager::authenticate($bearerToken)' => [AgentTokenManager::class, 'authenticate', 'bearerToken'];
+        yield 'AgentTokenManager::extractSafePrefix($bearerToken)' => [AgentTokenManager::class, 'extractSafePrefix', 'bearerToken'];
         yield 'SessionManager::loginWithPassword($password)' => [SessionManager::class, 'loginWithPassword', 'password'];
         yield 'SessionManager::authenticate($sessionToken)' => [SessionManager::class, 'authenticate', 'sessionToken'];
         yield 'SessionManager::logout($sessionToken)' => [SessionManager::class, 'logout', 'sessionToken'];
