@@ -29,19 +29,20 @@ final class ActorLabelResolver
             return '';
         }
 
-        $key = self::cacheKey($trimmedId, $actorType);
+        $normalizedType = self::normalizeActorType($actorType);
+        $key = self::cacheKey($trimmedId, $normalizedType);
         if (array_key_exists($key, $this->cache)) {
             return $this->cache[$key];
         }
 
-        if ($actorType === null) {
+        if ($normalizedType === null) {
             $fallback = $this->findTypedCachedLabel($trimmedId);
             if ($fallback !== null) {
                 return $fallback;
             }
         }
 
-        $resolved = $this->lookup($trimmedId, $actorType);
+        $resolved = $this->lookup($trimmedId, $normalizedType);
         $this->cache[$key] = $resolved;
 
         return $resolved;
@@ -76,15 +77,22 @@ final class ActorLabelResolver
     /**
      * Preloads already-fetched actor ID => display label pairs into the per-request cache.
      *
+     * When `$actorType` is provided (e.g. `ActorType::Human->value` or `ActorType::Agent->value`),
+     * entries are stored under the typed cache key so both typed and untyped lookups hit the cache
+     * while preserving cross-type isolation. Blank/whitespace-only `$actorType` values are treated
+     * as `null` (untyped).
+     *
      * @param array<string, string> $labels
      */
-    public function preload(array $labels): void
+    public function preload(array $labels, ?string $actorType = null): void
     {
+        $normalizedType = self::normalizeActorType($actorType);
+
         foreach ($labels as $id => $label) {
             $trimmedId = trim($id);
             $trimmedLabel = trim($label);
             if ($trimmedId !== '' && $trimmedLabel !== '') {
-                $this->cache[self::cacheKey($trimmedId, null)] = $trimmedLabel;
+                $this->cache[self::cacheKey($trimmedId, $normalizedType)] = $trimmedLabel;
             }
         }
     }
@@ -168,6 +176,17 @@ final class ActorLabelResolver
         return $this->cache[self::cacheKey($trimmedId, ActorType::Human->value)]
             ?? $this->cache[self::cacheKey($trimmedId, ActorType::Agent->value)]
             ?? null;
+    }
+
+    private static function normalizeActorType(?string $actorType): ?string
+    {
+        if ($actorType === null) {
+            return null;
+        }
+
+        $trimmed = trim($actorType);
+
+        return $trimmed !== '' ? $trimmed : null;
     }
 
     private static function cacheKey(string $trimmedId, ?string $actorType): string

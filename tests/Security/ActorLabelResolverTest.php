@@ -472,6 +472,101 @@ final class ActorLabelResolverTest extends TestCase
         self::assertSame(['shared_id' => 2], $tokenCalls);
     }
 
+    public function testTypedPreloadHitsTypedAndUntypedLookupsAndNormalizesBlankActorType(): void
+    {
+        $now = new DateTimeImmutable('2026-12-13T10:00:00Z', new DateTimeZone('UTC'));
+        /** @var array<string, int> $userCalls */
+        $userCalls = [];
+        /** @var array<string, int> $tokenCalls */
+        $tokenCalls = [];
+
+        $resolver = new ActorLabelResolver(
+            $this->createSpyUserRepository([
+                new User('usr_alice', 'repo.alice', 'alice@example.test', true, [], $now, $now),
+                new User('shared_id', 'repo.shared.human', 'shared@example.test', true, [], $now, $now),
+                new User('legacy_human', 'repo.legacy.human', 'legacy@example.test', true, [], $now, $now),
+                new User('untyped_only', 'repo.untyped.user', 'untyped@example.test', true, [], $now, $now),
+                new User('untyped_blank', 'repo.untyped.blank', 'blank@example.test', true, [], $now, $now),
+            ], $userCalls),
+            $this->createSpyAgentTokenRepository([
+                new AgentToken('tok_bot', 'repo.bot', 'phm_agent_11', ['user.read'], null, null, null, null, $now),
+                new AgentToken('shared_id', 'repo.shared.agent', 'phm_agent_22', ['user.read'], null, null, null, null, $now),
+                new AgentToken('legacy_agent', 'repo.legacy.agent', 'phm_agent_33', ['user.read'], null, null, null, null, $now),
+            ], $tokenCalls),
+        );
+
+        // 1. Typed Human preload serves typed lookups, untyped lookups via findTypedCachedLabel(), and isolates Agent
+        $resolver->preload([
+            'usr_alice' => 'alice.preloaded',
+            'shared_id' => 'shared.human.preloaded',
+            'legacy_human' => 'legacy.human.preloaded',
+        ], ActorType::Human->value);
+
+        self::assertSame('alice.preloaded', $resolver->resolve('usr_alice', ActorType::Human->value));
+        self::assertSame('alice.preloaded', $resolver->resolve('usr_alice'));
+        self::assertSame('legacy.human.preloaded', $resolver->resolve('legacy_human'));
+        self::assertSame('shared.human.preloaded', $resolver->resolve('shared_id', ActorType::Human->value));
+        self::assertSame([], $userCalls);
+        self::assertSame([], $tokenCalls);
+
+        // Explicit agent lookup for colliding ID must bypass the human preload and hit the token repo
+        self::assertSame('repo.shared.agent', $resolver->resolve('shared_id', ActorType::Agent->value));
+        self::assertSame([], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // 2. Typed Agent preload serves typed lookups, untyped lookups via findTypedCachedLabel(), and isolates Human
+        $resolver->clear();
+        $resolver->preload([
+            'tok_bot' => 'bot.preloaded',
+            'shared_id' => 'shared.agent.preloaded',
+            'legacy_agent' => 'legacy.agent.preloaded',
+        ], ActorType::Agent->value);
+
+        self::assertSame('bot.preloaded', $resolver->resolve('tok_bot', ActorType::Agent->value));
+        self::assertSame('bot.preloaded', $resolver->resolve('tok_bot'));
+        self::assertSame('legacy.agent.preloaded', $resolver->resolve('legacy_agent'));
+        self::assertSame('shared.agent.preloaded', $resolver->resolve('shared_id', ActorType::Agent->value));
+        self::assertSame([], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // Explicit human lookup for colliding ID must bypass the agent preload and hit the user repo
+        self::assertSame('repo.shared.human', $resolver->resolve('shared_id', ActorType::Human->value));
+        self::assertSame(['shared_id' => 1], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // 3. Coexisting Human and Agent preloads for the exact same ID remain isolated
+        $resolver->clear();
+        $resolver->preload(['shared_id' => 'human.label'], ActorType::Human->value);
+        $resolver->preload(['shared_id' => 'agent.label'], ActorType::Agent->value);
+
+        self::assertSame('human.label', $resolver->resolve('shared_id', ActorType::Human->value));
+        self::assertSame('agent.label', $resolver->resolve('shared_id', ActorType::Agent->value));
+        self::assertSame('human.label', $resolver->resolve('shared_id'));
+        self::assertSame(['shared_id' => 1], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // 4. Actor type normalization: padded strings trim to typed keys; empty/whitespace strings map to untyped null
+        $resolver->clear();
+        $resolver->preload(['usr_alice' => 'padded.human'], '  ' . ActorType::Human->value . '  ');
+        self::assertSame('padded.human', $resolver->resolve('usr_alice', ActorType::Human->value));
+        self::assertSame('padded.human', $resolver->resolve('usr_alice', ' ' . ActorType::Human->value . ' '));
+        self::assertSame('padded.human', $resolver->resolve('usr_alice', '   '));
+
+        $resolver->preload(['untyped_only' => 'empty.type.label'], '');
+        $resolver->preload(['untyped_blank' => 'whitespace.type.label'], '   ');
+        self::assertSame('empty.type.label', $resolver->resolve('untyped_only'));
+        self::assertSame('empty.type.label', $resolver->resolve('untyped_only', ''));
+        self::assertSame('whitespace.type.label', $resolver->resolve('untyped_blank'));
+        self::assertSame('whitespace.type.label', $resolver->resolve('untyped_blank', '   '));
+        self::assertSame(['shared_id' => 1], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+
+        // Blank-type preloads remain untyped and must not pollute explicit typed lookups
+        self::assertSame('repo.untyped.user', $resolver->resolve('untyped_only', ActorType::Human->value));
+        self::assertSame(['shared_id' => 1, 'untyped_only' => 1], $userCalls);
+        self::assertSame(['shared_id' => 1], $tokenCalls);
+    }
+
     /**
      * @param list<User> $users
      * @param array<string, int> $calls
