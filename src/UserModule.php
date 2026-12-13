@@ -6,6 +6,7 @@ namespace PhrameCms\User;
 
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
@@ -153,6 +154,7 @@ final readonly class UserModule implements ModuleInterface
             static fn(ContainerInterface $container): AgentTokenManager => new AgentTokenManager(
                 tokens: self::resolveTypedService($container, AgentTokenRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
+                loggerFactory: self::resolveOptionalTypedService($container, LoggerChannelFactoryInterface::class),
             ),
         );
         $builder->alias(TokenAuthenticatorInterface::class, AgentTokenManager::class);
@@ -163,6 +165,7 @@ final readonly class UserModule implements ModuleInterface
                 sessions: self::resolveTypedService($container, SessionRepositoryInterface::class),
                 users: self::resolveTypedService($container, UserRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
+                loggerFactory: self::resolveOptionalTypedService($container, LoggerChannelFactoryInterface::class),
             ),
         );
         $builder->alias(SessionAuthenticatorInterface::class, SessionManager::class);
@@ -175,6 +178,7 @@ final readonly class UserModule implements ModuleInterface
                 users: self::resolveTypedService($container, UserRepositoryInterface::class),
                 clock: self::resolveTypedService($container, ClockInterface::class),
                 auditLogger: self::resolveTypedService($container, AuditLoggerInterface::class),
+                loggerFactory: self::resolveOptionalTypedService($container, LoggerChannelFactoryInterface::class),
             ),
         );
         $builder->alias(OneTimeLoginManagerInterface::class, OneTimeLoginManager::class);
@@ -358,6 +362,22 @@ final readonly class UserModule implements ModuleInterface
         }
 
         self::resolveTypedService($container, UserSchemaInstaller::class)->install();
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param class-string<T> $type
+     *
+     * @return T|null
+     */
+    private static function resolveOptionalTypedService(ContainerInterface $container, string $type): ?object
+    {
+        if (!$container->has($type)) {
+            return null;
+        }
+
+        return self::resolveTypedService($container, $type);
     }
 
     /**

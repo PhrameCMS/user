@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\User\Security;
 
 use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
@@ -17,10 +18,12 @@ use PhrameCms\User\Model\AuthenticatedSession;
 use PhrameCms\User\Model\IssuedSession;
 use PhrameCms\User\Model\UserSession;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 
 final readonly class SessionManager implements SessionAuthenticatorInterface
 {
+    public const string LOG_CHANNEL = 'user';
     public const int DEFAULT_TTL_SECONDS = SessionAuthenticatorInterface::DEFAULT_TTL_SECONDS;
 
     /**
@@ -35,6 +38,7 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
         private SessionRepositoryInterface $sessions,
         private UserRepositoryInterface $users,
         ?ClockInterface $clock = null,
+        private ?LoggerChannelFactoryInterface $loggerFactory = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
     }
@@ -59,6 +63,14 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
         $verified = password_verify($password, $hashToVerify);
 
         if ($user === null || !$hasRealPassword || !$verified || !$user->active || $password === '') {
+            $reason = match (true) {
+                $user === null => 'unknown_user',
+                !$user->active => 'inactive_user',
+                !$hasRealPassword => 'missing_password',
+                default => 'invalid_password',
+            };
+            $this->logPasswordLoginFailure($user?->id, $username, $reason);
+
             throw new AuthenticationException('Invalid credentials.');
         }
 
@@ -159,5 +171,19 @@ final readonly class SessionManager implements SessionAuthenticatorInterface
         }
 
         return hash_equals($session->csrfToken, $candidateToken);
+    }
+
+    private function logger(): ?LoggerInterface
+    {
+        return $this->loggerFactory?->channel(self::LOG_CHANNEL);
+    }
+
+    private function logPasswordLoginFailure(?string $userId, string $username, string $reason): void
+    {
+        $this->logger()?->notice('Password login failed.', [
+            'user_id' => $userId,
+            'identifier' => strtolower(trim($username)),
+            'reason' => $reason,
+        ]);
     }
 }

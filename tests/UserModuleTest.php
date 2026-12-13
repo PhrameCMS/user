@@ -8,8 +8,10 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Core\Audit\AuditRecord;
+use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
@@ -41,6 +43,7 @@ use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Exception\AuthenticationException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Http\BearerAuthMiddleware;
 use PhrameCms\User\Http\SessionAuthMiddleware;
@@ -59,6 +62,7 @@ use PhrameCms\User\Security\AuthenticatedActor;
 use PhrameCms\User\Security\RbacPolicyEnforcer;
 use PhrameCms\User\Security\SessionManager;
 use PhrameCms\User\Tests\Support\FixedClock;
+use PhrameCms\User\Tests\Support\SpyLoggerChannelFactory;
 use PhrameCms\User\UserModule;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\TestCase;
@@ -66,6 +70,7 @@ use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Log\LogLevel;
 use stdClass;
 
 final class UserModuleTest extends TestCase
@@ -510,5 +515,129 @@ final class UserModuleTest extends TestCase
 
         $statusAfter = $runner->status();
         self::assertTrue($statusAfter[UserModule::NAME]['installed']);
+    }
+
+    public function testLoggerChannelFactoryWiringIntoAuthServicesAndOptionalFallback(): void
+    {
+        $spyFactory = new SpyLoggerChannelFactory();
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-13T12:00:00+00:00', new DateTimeZone('UTC')));
+
+        $loggingOverrideModule = new class ($spyFactory, $clock) implements ModuleInterface {
+            public function __construct(
+                private readonly SpyLoggerChannelFactory $factory,
+                private readonly FixedClock $clock,
+            ) {}
+
+            public function name(): string
+            {
+                return 'test.logging_override';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(ClockInterface::class, fn(): ClockInterface => $this->clock);
+                $builder->singleton(LoggerChannelFactoryInterface::class, fn(): LoggerChannelFactoryInterface => $this->factory);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([
+            new DatabaseModule('memory'),
+            $loggingOverrideModule,
+            new UserModule(),
+        ]);
+        $kernel->boot();
+
+        $container = $kernel->container();
+        $sessionManager = $container->get(SessionManager::class);
+        $tokenManager = $container->get(AgentTokenManager::class);
+        $oneTimeManager = $container->get(OneTimeLoginManager::class);
+        $users = $container->get(UserRepositoryInterface::class);
+
+        self::assertInstanceOf(SessionManager::class, $sessionManager);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+        self::assertInstanceOf(OneTimeLoginManager::class, $oneTimeManager);
+        self::assertInstanceOf(UserRepositoryInterface::class, $users);
+
+        $now = $clock->now();
+        $users->save(new User('usr-wired-log', 'alice', 'alice@example.com', true, [], $now, $now));
+
+        // SessionManager emits notice on 'user' channel via container-wired factory
+        try {
+            $sessionManager->loginWithPassword('alice', 'wrong-passphrase');
+            self::fail('Expected AuthenticationException from SessionManager.');
+        } catch (AuthenticationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // AgentTokenManager emits warning on 'user' channel via container-wired factory
+        try {
+            $tokenManager->authenticate('phm_agent_' . str_repeat('a', 64));
+            self::fail('Expected AuthenticationException from AgentTokenManager.');
+        } catch (AuthenticationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // OneTimeLoginManager emits info on redemption via container-wired factory
+        $issued = $oneTimeManager->issue('usr-wired-log');
+        $oneTimeManager->redeem($issued->plaintextToken);
+
+        $records = $spyFactory->records();
+        self::assertCount(3, $records);
+        self::assertSame(['user', LogLevel::NOTICE], [$records[0]['channel'], $records[0]['level']]);
+        self::assertSame(['user', LogLevel::WARNING], [$records[1]['channel'], $records[1]['level']]);
+        self::assertSame(['user', LogLevel::INFO], [$records[2]['channel'], $records[2]['level']]);
+
+        // Standalone container without LoggerChannelFactoryInterface gracefully passes null
+        $builder = new ContainerBuilder();
+        $builder->singleton(ConnectionInterface::class, static fn(): ConnectionInterface => new InMemoryConnection());
+        $builder->singleton(ClockInterface::class, static fn(): ClockInterface => $clock);
+        (new UserModule(autoInstallSchema: false))->register($builder);
+        $minimalContainer = $builder->build();
+
+        self::assertInstanceOf(AgentTokenManager::class, $minimalContainer->get(AgentTokenManager::class));
+        self::assertInstanceOf(SessionManager::class, $minimalContainer->get(SessionManager::class));
+        self::assertInstanceOf(OneTimeLoginManager::class, $minimalContainer->get(OneTimeLoginManager::class));
+
+        // Invalid LoggerChannelFactoryInterface override fails fast with UserException
+        $badLoggerModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_logger';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(LoggerChannelFactoryInterface::class, static fn(): object => new stdClass());
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $badKernel = new Kernel([
+            new DatabaseModule('memory'),
+            $badLoggerModule,
+            new UserModule(autoInstallSchema: false),
+        ]);
+        $badKernel->boot();
+
+        try {
+            $badKernel->container()->get(SessionManager::class);
+            self::fail('Expected ContainerException wrapping UserException on invalid LoggerChannelFactoryInterface.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(UserException::class, $e->getPrevious());
+            self::assertStringContainsString('must be an instance of', $e->getPrevious()->getMessage());
+        }
     }
 }
