@@ -10,7 +10,7 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Security\AgentTokenManager;
 use Psr\Clock\ClockInterface;
@@ -65,7 +65,7 @@ final readonly class AgentTokenRevokeOperation implements OperationInterface
         $token = $this->tokens->findById($tokenId);
 
         if ($token === null) {
-            throw new UserException(sprintf('Agent token "%s" was not found.', $tokenId));
+            throw new ResourceNotFoundException(sprintf('Agent token "%s" was not found.', $tokenId));
         }
 
         $beforeArray = $token->toArray();

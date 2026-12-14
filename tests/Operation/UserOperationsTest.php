@@ -34,6 +34,9 @@ use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
+use PhrameCms\User\Exception\InvalidUserStateException;
+use PhrameCms\User\Exception\ResourceConflictException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
@@ -44,11 +47,15 @@ use PhrameCms\User\Operation\AgentTokenRevokeOperation;
 use PhrameCms\User\Operation\AuditListOperation;
 use PhrameCms\User\Operation\OperationSupport;
 use PhrameCms\User\Operation\RoleCreateOperation;
+use PhrameCms\User\Operation\RoleDeleteOperation;
 use PhrameCms\User\Operation\RoleListOperation;
+use PhrameCms\User\Operation\RoleUpdateOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
 use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
+use PhrameCms\User\Operation\UserRevokeRoleOperation;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
+use PhrameCms\User\Operation\UserUpdateOperation;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
@@ -1889,6 +1896,91 @@ final class UserOperationsTest extends TestCase
         self::assertSame(UserCreateOperation::NAME, $records[0]['context']['operation'] ?? null);
         self::assertSame(DuplicateUserException::class, $records[0]['context']['exception'] ?? null);
         self::assertSame(DomainErrorCategory::Conflict->value, $records[0]['context']['error_category'] ?? null);
+    }
+
+    public function testClientErrorSubclassesAcrossOperationsLogAtDebugNeverError(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-14T10:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $tokenManager = $this->getService($container, AgentTokenManager::class);
+
+        $roles->save(new Role('role-admin', 'admin', 'Administrator', ['*']));
+        $roles->save(new Role('role-editor', 'editor', 'Editor', ['user.read']));
+
+        $now = $clock->now();
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+        $users->save(new User('usr-editor', 'editor', 'editor@example.com', true, ['role-editor'], $now, $now));
+        $tokenManager->issue('existing-bot', ['user.read'], id: 'tok-existing');
+
+        $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+        $superAgent = new AuthenticatedActor('tok-super', ActorType::Agent, scopes: ['*']);
+
+        $loggerFactory = new SpyLoggerChannelFactory();
+        $bus = new OperationBus(
+            registry: $this->getService($container, OperationRegistry::class),
+            policyEnforcer: $this->getService($container, PolicyEnforcerInterface::class),
+            schemaValidator: $this->getService($container, SchemaValidatorInterface::class),
+            auditLogger: $this->getService($container, AuditLoggerInterface::class),
+            clock: $clock,
+            loggerFactory: $loggerFactory,
+        );
+
+        /** @var list<array{0: string, 1: array<string, mixed>, 2: AuthenticatedActor, 3: class-string<\Throwable>, 4: DomainErrorCategory}> $cases */
+        $cases = [
+            // NotFound cases
+            [AgentTokenRevokeOperation::NAME, ['token_id' => 'tok-missing'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserSetPasswordOperation::NAME, ['user_id' => 'usr-missing', 'username' => 'missing', 'password' => 'StrongPass!1234'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserSetPasswordOperation::NAME, ['user_id' => 'usr-missing', 'password' => 'StrongPass!1234'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserSetPasswordOperation::NAME, ['username' => 'missing-user', 'password' => 'StrongPass!1234'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserUpdateOperation::NAME, ['user_id' => 'usr-missing', 'active' => false], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserRevokeRoleOperation::NAME, ['user_id' => 'usr-missing', 'role_id' => 'role-editor'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserRevokeRoleOperation::NAME, ['user_id' => 'usr-editor', 'role_id' => 'role-missing'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserAssignRoleOperation::NAME, ['user_id' => 'usr-missing', 'role_id' => 'role-editor'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [UserAssignRoleOperation::NAME, ['user_id' => 'usr-editor', 'role_id' => 'role-missing'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [RoleUpdateOperation::NAME, ['role_id' => 'role-missing', 'label' => 'Missing'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+            [RoleDeleteOperation::NAME, ['role_id' => 'role-missing'], $admin, ResourceNotFoundException::class, DomainErrorCategory::NotFound],
+
+            // Conflict cases
+            [RoleCreateOperation::NAME, ['id' => 'role-editor', 'name' => 'unique-name', 'label' => 'Dup ID'], $admin, ResourceConflictException::class, DomainErrorCategory::Conflict],
+            [RoleCreateOperation::NAME, ['name' => 'editor', 'label' => 'Dup Name'], $admin, ResourceConflictException::class, DomainErrorCategory::Conflict],
+            [AgentTokenCreateOperation::NAME, ['id' => 'tok-existing', 'name' => 'dup-bot', 'scopes' => ['user.read']], $admin, ResourceConflictException::class, DomainErrorCategory::Conflict],
+            [RoleDeleteOperation::NAME, ['role_id' => 'role-editor'], $admin, ResourceConflictException::class, DomainErrorCategory::Conflict],
+
+            // InvalidState (lockout / self-deactivation) cases
+            [UserUpdateOperation::NAME, ['user_id' => 'usr-admin', 'active' => false], $admin, InvalidUserStateException::class, DomainErrorCategory::InvalidState],
+            [UserUpdateOperation::NAME, ['user_id' => 'usr-admin', 'active' => false], $superAgent, InvalidUserStateException::class, DomainErrorCategory::InvalidState],
+            [UserRevokeRoleOperation::NAME, ['user_id' => 'usr-admin', 'role_id' => 'role-admin'], $admin, InvalidUserStateException::class, DomainErrorCategory::InvalidState],
+            [RoleUpdateOperation::NAME, ['role_id' => 'role-admin', 'permissions' => ['user.read']], $admin, InvalidUserStateException::class, DomainErrorCategory::InvalidState],
+            [RoleDeleteOperation::NAME, ['role_id' => 'role-admin'], $admin, InvalidUserStateException::class, DomainErrorCategory::InvalidState],
+        ];
+
+        foreach ($cases as $index => [$operation, $input, $actor, $expectedException, $expectedCategory]) {
+            $loggerFactory->clear();
+
+            $this->assertThrows($expectedException, static function () use ($bus, $operation, $input, $actor, $index): void {
+                $bus->execute(new OperationRequest(
+                    operation: $operation,
+                    input: $input,
+                    context: new ExecutionContext($actor, 'corr-client-err-' . $index),
+                ));
+            });
+
+            $records = $loggerFactory->records();
+            self::assertCount(
+                1,
+                $records,
+                sprintf('Expected exactly 1 debug log record for case #%d (%s).', $index, $operation),
+            );
+            self::assertSame(OperationBus::LOG_CHANNEL, $records[0]['channel']);
+            self::assertSame('debug', $records[0]['level']);
+            self::assertSame($operation, $records[0]['context']['operation'] ?? null);
+            self::assertSame($expectedException, $records[0]['context']['exception'] ?? null);
+            self::assertSame($expectedCategory->value, $records[0]['context']['error_category'] ?? null);
+        }
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel

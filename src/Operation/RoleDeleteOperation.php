@@ -10,7 +10,9 @@ use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\InvalidUserStateException;
+use PhrameCms\User\Exception\ResourceConflictException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Security\AuthenticatedActor;
 
 final readonly class RoleDeleteOperation implements OperationInterface
@@ -70,7 +72,7 @@ final readonly class RoleDeleteOperation implements OperationInterface
 
         $role = $this->roles->findById($roleId);
         if ($role === null) {
-            throw new UserException(sprintf('Role "%s" was not found.', $roleId));
+            throw new ResourceNotFoundException(sprintf('Role "%s" was not found.', $roleId));
         }
 
         $assignedUsers = $this->roles->countAssignedUsers($role->id);
@@ -78,7 +80,7 @@ final readonly class RoleDeleteOperation implements OperationInterface
             && OperationSupport::wouldLockOutActiveRolePermission($this->roles, $this->users, $role->id, 'role.admin');
 
         if ($wouldLockOut) {
-            throw new UserException(sprintf(
+            throw new InvalidUserStateException(sprintf(
                 'Cannot delete role "%s" (%s): it is currently assigned to %d user(s) and is the last active role granting wildcard or "role.admin" access.',
                 $role->name,
                 $role->id,
@@ -87,7 +89,7 @@ final readonly class RoleDeleteOperation implements OperationInterface
         }
 
         if ($assignedUsers > 0) {
-            throw new UserException(sprintf(
+            throw new ResourceConflictException(sprintf(
                 'Cannot delete role "%s" (%s) because it is currently assigned to %d user(s).',
                 $role->name,
                 $role->id,

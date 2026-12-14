@@ -10,7 +10,7 @@ use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 
@@ -76,11 +76,11 @@ final readonly class RoleCreateOperation implements OperationInterface
         );
 
         if ($explicitId !== null && $this->roles->findById($explicitId) !== null) {
-            throw new UserException(sprintf('A role with id "%s" already exists.', $explicitId));
+            throw new ResourceConflictException(sprintf('A role with id "%s" already exists.', $explicitId));
         }
 
         if ($this->roles->findByName($name) !== null) {
-            throw new UserException(sprintf('A role with name "%s" already exists.', $name));
+            throw new ResourceConflictException(sprintf('A role with name "%s" already exists.', $name));
         }
 
         $roleId = $explicitId ?? ($context->dryRun ? 'role_preview' : 'role_' . bin2hex(random_bytes(16)));

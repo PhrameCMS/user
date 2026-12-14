@@ -14,7 +14,7 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 use PhrameCms\User\Security\AgentTokenManager;
@@ -108,7 +108,7 @@ final readonly class AgentTokenCreateOperation implements OperationInterface
         );
 
         if ($explicitId !== null && $this->tokens->findById($explicitId) !== null) {
-            throw new UserException(sprintf('An agent token with id "%s" already exists.', $explicitId));
+            throw new ResourceConflictException(sprintf('An agent token with id "%s" already exists.', $explicitId));
         }
 
         if ($context->dryRun) {

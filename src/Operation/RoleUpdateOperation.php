@@ -10,7 +10,8 @@ use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\InvalidUserStateException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 
@@ -95,7 +96,7 @@ final readonly class RoleUpdateOperation implements OperationInterface
 
         $role = $this->roles->findById($roleId);
         if ($role === null) {
-            throw new UserException(sprintf('Role "%s" was not found.', $roleId));
+            throw new ResourceNotFoundException(sprintf('Role "%s" was not found.', $roleId));
         }
 
         ActorAuthorizationResolver::assertActorDominatesRole(
@@ -138,7 +139,7 @@ final readonly class RoleUpdateOperation implements OperationInterface
                             $description,
                         );
 
-                    throw new UserException($message);
+                    throw new InvalidUserStateException($message);
                 }
             }
         }

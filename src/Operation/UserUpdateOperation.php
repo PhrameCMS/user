@@ -14,7 +14,8 @@ use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\InvalidUserStateException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 use Psr\Clock\ClockInterface;
@@ -103,7 +104,7 @@ final readonly class UserUpdateOperation implements OperationInterface
 
         $user = $this->users->findById($userId);
         if ($user === null) {
-            throw new UserException(sprintf('User "%s" was not found.', $userId));
+            throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $userId));
         }
 
         ActorAuthorizationResolver::assertActorDominatesUser(
@@ -127,7 +128,7 @@ final readonly class UserUpdateOperation implements OperationInterface
         $isDeactivating = $user->active && !$newActive;
 
         if ($active === false && $context->actor->id() === $user->id) {
-            throw new UserException('An actor cannot deactivate their own user account.');
+            throw new InvalidUserStateException('An actor cannot deactivate their own user account.');
         }
 
         if ($isDeactivating) {
@@ -136,7 +137,7 @@ final readonly class UserUpdateOperation implements OperationInterface
                 OperationSupport::hasAnyRoleId($user->roleIds, $adminRoleIds)
                 && !OperationSupport::hasAnotherActiveUserWithAnyRole($this->users, $adminRoleIds, $user->id)
             ) {
-                throw new UserException('Cannot deactivate the last active admin user.');
+                throw new InvalidUserStateException('Cannot deactivate the last active admin user.');
             }
         }
 
