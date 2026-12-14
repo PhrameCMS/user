@@ -12,6 +12,7 @@ use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
+use PhrameCms\User\Security\AuthenticatedActor;
 
 final readonly class UserAssignRoleOperation implements OperationInterface
 {
@@ -59,6 +60,17 @@ final readonly class UserAssignRoleOperation implements OperationInterface
     {
         $userId = OperationSupport::requireNonEmptyString($input, 'user_id');
         $roleId = OperationSupport::requireNonEmptyString($input, 'role_id');
+
+        if ($roleId === AuthenticatedActor::ANONYMOUS_ROLE_ID) {
+            throw OperationSupport::validationError(
+                '/role_id',
+                sprintf(
+                    'Role "%s" is reserved for unauthenticated anonymous visitors and cannot be assigned to user accounts.',
+                    AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                ),
+                'protected',
+            );
+        }
 
         $user = $this->users->findById($userId);
         if ($user === null) {

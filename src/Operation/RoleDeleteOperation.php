@@ -11,6 +11,7 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Security\AuthenticatedActor;
 
 final readonly class RoleDeleteOperation implements OperationInterface
 {
@@ -55,6 +56,17 @@ final readonly class RoleDeleteOperation implements OperationInterface
     public function execute(array $input, ExecutionContext $context): OperationResult
     {
         $roleId = OperationSupport::requireNonEmptyString($input, 'role_id');
+
+        if ($roleId === AuthenticatedActor::ANONYMOUS_ROLE_ID) {
+            throw OperationSupport::validationError(
+                '/role_id',
+                sprintf(
+                    'Role "%s" is a protected system role and cannot be deleted. Clear its permissions to [] to disable anonymous access.',
+                    AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                ),
+                'protected',
+            );
+        }
 
         $role = $this->roles->findById($roleId);
         if ($role === null) {

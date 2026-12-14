@@ -1396,6 +1396,139 @@ final class UserOperationsTest extends TestCase
         self::assertTrue($sysAssign->data['assigned']);
     }
 
+    public function testAnonymousRoleCannotBeAssignedViaUserAssignRoleOrUserCreate(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-14T08:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-admin', 'admin', 'Admin', ['*']));
+        $roles->save(new Role('role-writer', 'writer', 'Writer', ['user.write']));
+        $roles->save(new Role('role-editor', 'editor', 'Editor', ['entity.read']));
+        $roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: [],
+        ));
+
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+        $users->save(new User('usr-writer', 'writer', 'writer@example.com', true, ['role-writer'], $now, $now));
+        $users->save(new User('usr-alice', 'alice', 'alice@example.com', true, [], $now, $now));
+
+        $adminActor = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+        $writerActor = new AuthenticatedActor('usr-writer', ActorType::Human, roleIds: ['role-writer']);
+        $systemActor = new AuthenticatedActor('system', ActorType::System);
+
+        $directAssign = new UserAssignRoleOperation($users, $roles);
+        $directCreate = new UserCreateOperation($users, $roles, $clock);
+
+        // 1. user.assign_role rejects role_anonymous on both live and dry-run calls (OperationBus and direct System)
+        foreach ([false, true] as $dryRun) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: 'user.assign_role',
+                    input: [
+                        'user_id' => 'usr-alice',
+                        'role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                    ],
+                    context: new ExecutionContext($adminActor, 'c-assign-anon-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+                self::fail('Expected ValidationException when assigning role_anonymous via user.assign_role.');
+            } catch (ValidationException $e) {
+                $errors = $e->validationResult()->errors;
+                self::assertCount(1, $errors);
+                self::assertSame('/role_id', $errors[0]->path);
+                self::assertSame('protected', $errors[0]->keyword);
+                self::assertStringContainsString(AuthenticatedActor::ANONYMOUS_ROLE_ID, $errors[0]->message);
+                self::assertStringContainsString('anonymous', $errors[0]->message);
+            }
+
+            try {
+                $directAssign->execute(
+                    [
+                        'user_id' => 'usr-alice',
+                        'role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                    ],
+                    new ExecutionContext($systemActor, 'c-assign-anon-sys-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                );
+                self::fail('Expected ValidationException when System assigns role_anonymous via user.assign_role.');
+            } catch (ValidationException $e) {
+                self::assertArrayHasKey('/role_id', $e->validationResult()->errorsByPath());
+            }
+        }
+        self::assertSame([], $users->findById('usr-alice')?->roleIds);
+
+        // 2. user.create rejects role_ids containing role_anonymous (solo or mixed) on both live and dry-run calls
+        $roleIdCases = [
+            ['/role_ids/0', [AuthenticatedActor::ANONYMOUS_ROLE_ID]],
+            ['/role_ids/1', ['role-editor', AuthenticatedActor::ANONYMOUS_ROLE_ID]],
+        ];
+
+        foreach ($roleIdCases as [$expectedPath, $roleIds]) {
+            foreach ([false, true] as $dryRun) {
+                $username = 'bob_' . ($dryRun ? 'dry' : 'live') . '_' . count($roleIds);
+                $email = $username . '@example.com';
+
+                try {
+                    $bus->execute(new OperationRequest(
+                        operation: 'user.create',
+                        input: [
+                            'username' => $username,
+                            'email' => $email,
+                            'role_ids' => $roleIds,
+                        ],
+                        context: new ExecutionContext($adminActor, 'c-create-anon-' . $username, dryRun: $dryRun),
+                    ));
+                    self::fail('Expected ValidationException when creating user with role_anonymous.');
+                } catch (ValidationException $e) {
+                    $errors = $e->validationResult()->errors;
+                    self::assertCount(1, $errors);
+                    self::assertSame($expectedPath, $errors[0]->path);
+                    self::assertSame('protected', $errors[0]->keyword);
+                    self::assertStringContainsString(AuthenticatedActor::ANONYMOUS_ROLE_ID, $errors[0]->message);
+                    self::assertStringContainsString('anonymous', $errors[0]->message);
+                }
+
+                self::assertNull($users->findByUsername($username));
+
+                try {
+                    $directCreate->execute(
+                        [
+                            'username' => 'sys_' . $username,
+                            'email' => 'sys_' . $email,
+                            'role_ids' => $roleIds,
+                        ],
+                        new ExecutionContext($systemActor, 'c-create-anon-sys-' . $username, dryRun: $dryRun),
+                    );
+                    self::fail('Expected ValidationException when System creates user with role_anonymous.');
+                } catch (ValidationException $e) {
+                    self::assertArrayHasKey($expectedPath, $e->validationResult()->errorsByPath());
+                }
+
+                self::assertNull($users->findByUsername('sys_' . $username));
+            }
+        }
+
+        // 3. user.write-only actor lacking user.admin still gets AuthorizationException when passing role_anonymous
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $writerActor): void {
+            $bus->execute(new OperationRequest(
+                operation: 'user.create',
+                input: [
+                    'username' => 'unauth_anon',
+                    'email' => 'unauth_anon@example.com',
+                    'role_ids' => [AuthenticatedActor::ANONYMOUS_ROLE_ID],
+                ],
+                context: new ExecutionContext($writerActor, 'c-create-anon-unauth'),
+            ));
+        });
+    }
+
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
     {
         $clockModule = new class ($clock) implements ModuleInterface {
