@@ -744,6 +744,109 @@ final class RoleUpdateAndDeleteOperationTest extends TestCase
         self::assertSame([], $roles->findById('role-super-inactive')?->permissions);
     }
 
+    public function testAnonymousRoleCannotBeDeletedButCanBeUpdated(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-14T08:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $now = $clock->now();
+
+        $roles->save(new Role('role-admin', 'admin', 'Admin', ['*']));
+        $roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+
+        $adminActor = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+        $readerActor = new AuthenticatedActor('tok-read', ActorType::Agent, scopes: ['role.read']);
+        $systemActor = new AuthenticatedActor('system', ActorType::System);
+        $directDelete = new RoleDeleteOperation($roles, $users);
+
+        // 1. Unauthorized actor still receives AuthorizationException before operation validation
+        $this->assertThrows(AuthorizationException::class, static function () use ($bus, $readerActor): void {
+            $bus->execute(new OperationRequest(
+                operation: 'role.delete',
+                input: ['role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID],
+                context: new ExecutionContext($readerActor, 'corr-anon-del-unauth'),
+            ));
+        });
+
+        // 2. Authorized admin (via OperationBus) and trusted System (direct) cannot delete role_anonymous on live or dry-run
+        foreach ([false, true] as $dryRun) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: 'role.delete',
+                    input: ['role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID],
+                    context: new ExecutionContext($adminActor, 'corr-anon-del-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                ));
+                self::fail('Expected ValidationException when deleting role_anonymous.');
+            } catch (ValidationException $e) {
+                $errors = $e->validationResult()->errors;
+                self::assertCount(1, $errors);
+                self::assertSame('/role_id', $errors[0]->path);
+                self::assertSame('protected', $errors[0]->keyword);
+                self::assertStringContainsString(AuthenticatedActor::ANONYMOUS_ROLE_ID, $errors[0]->message);
+                self::assertStringContainsString('protected', $errors[0]->message);
+                self::assertStringContainsString('[]', $errors[0]->message);
+            }
+
+            try {
+                $directDelete->execute(
+                    ['role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID],
+                    new ExecutionContext($systemActor, 'corr-anon-del-sys-' . ($dryRun ? 'dry' : 'live'), dryRun: $dryRun),
+                );
+                self::fail('Expected ValidationException when System deletes role_anonymous.');
+            } catch (ValidationException $e) {
+                self::assertArrayHasKey('/role_id', $e->validationResult()->errorsByPath());
+            }
+        }
+
+        $stillExists = $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($stillExists);
+        self::assertSame(['entity.content.article.read_published'], $stillExists->permissions);
+
+        // 3. role.update on role_anonymous (including clearing permissions to []) continues to succeed (dry-run & live)
+        $dryClear = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID, 'permissions' => []],
+            context: new ExecutionContext($adminActor, 'corr-anon-upd-clear-dry', dryRun: true),
+        ));
+        self::assertTrue($dryClear->dryRun);
+        self::assertFalse($dryClear->data['updated']);
+        self::assertSame(['entity.content.article.read_published'], $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID)?->permissions);
+
+        $liveClear = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: ['role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID, 'permissions' => []],
+            context: new ExecutionContext($adminActor, 'corr-anon-upd-clear-live'),
+        ));
+        self::assertFalse($liveClear->dryRun);
+        self::assertTrue($liveClear->data['updated']);
+        self::assertSame([], $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID)?->permissions);
+
+        $liveGrant = $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: [
+                'role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                'label' => 'Anonymous Visitors',
+                'permissions' => ['entity.content.article.read_published'],
+            ],
+            context: new ExecutionContext($adminActor, 'corr-anon-upd-grant-live'),
+        ));
+        self::assertTrue($liveGrant->data['updated']);
+        $updated = $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($updated);
+        self::assertSame('Anonymous Visitors', $updated->label);
+        self::assertSame(['entity.content.article.read_published'], $updated->permissions);
+    }
+
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
     {
         $clockModule = new class ($clock) implements ModuleInterface {

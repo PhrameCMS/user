@@ -16,6 +16,7 @@ use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
+use PhrameCms\User\Security\AuthenticatedActor;
 use PhrameCms\User\Security\PasswordHasher;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
@@ -115,6 +116,17 @@ final readonly class UserCreateOperation implements OperationInterface
 
         $assignedRolePermissions = [];
         foreach ($roleIds as $index => $roleId) {
+            if ($roleId === AuthenticatedActor::ANONYMOUS_ROLE_ID) {
+                throw OperationSupport::validationError(
+                    sprintf('/role_ids/%d', $index),
+                    sprintf(
+                        'Role "%s" is reserved for unauthenticated anonymous visitors and cannot be assigned to user accounts.',
+                        AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                    ),
+                    'protected',
+                );
+            }
+
             $role = $this->roles->findById($roleId);
             if ($role === null) {
                 throw OperationSupport::validationError(
