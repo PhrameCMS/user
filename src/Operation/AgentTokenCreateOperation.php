@@ -69,6 +69,8 @@ final readonly class AgentTokenCreateOperation implements OperationInterface
             requiredPermissions: ['agent_token.write'],
             mutatesState: true,
             supportsDryRun: true,
+            supportsProposals: false,
+            supportsIdempotencyReplay: false,
         );
     }
 

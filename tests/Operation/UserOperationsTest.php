@@ -7,8 +7,12 @@ namespace PhrameCms\User\Tests\Operation;
 use DateTimeImmutable;
 use DateTimeZone;
 use PhrameCms\Core\Audit\AuditRecord;
+use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Kernel;
@@ -16,6 +20,7 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Contract\ConnectionInterface;
@@ -42,6 +47,7 @@ use PhrameCms\User\Operation\RoleListOperation;
 use PhrameCms\User\Operation\UserAssignRoleOperation;
 use PhrameCms\User\Operation\UserCreateOperation;
 use PhrameCms\User\Operation\UserListOperation;
+use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
@@ -758,11 +764,11 @@ final class UserOperationsTest extends TestCase
             ],
             new ExecutionContext($admin, 'c-aud-nulls'),
         ));
-        self::assertSame(5, $auditRes->data['count'] ?? null);
+        self::assertSame(4, $auditRes->data['count'] ?? null);
         self::assertSame(5, $auditRes->data['limit'] ?? null);
         self::assertSame(0, $auditRes->data['offset'] ?? null);
         self::assertIsInt($auditRes->data['total'] ?? null);
-        self::assertGreaterThanOrEqual(5, $auditRes->data['total']);
+        self::assertSame(4, $auditRes->data['total']);
         /** @var list<array<string, mixed>> $records */
         $records = $auditRes->data['records'];
         self::assertArrayHasKey('occurred_at', $records[0]);
@@ -784,12 +790,49 @@ final class UserOperationsTest extends TestCase
         $admin = new AuthenticatedActor('usr-admin', ActorType::Human, scopes: ['*']);
         $agent = new AuthenticatedActor('tok-agent', ActorType::Agent, scopes: ['user.read', 'role.read'], onBehalfOf: 'usr-admin');
 
-        // Seed mixed audit events through the OperationBus (including a denied RBAC attempt)
-        $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($admin, 'corr-batch-1')));
+        // Seed mixed audit events (read-only operations are no longer audited by OperationBus by default
+        // since phramecms/core 0.3.3, so read-event fixtures are seeded directly alongside the denied RBAC attempt)
+        $audits->append(new AuditRecord(
+            id: 'aud-read-1',
+            occurredAt: $clock->now(),
+            actorId: $admin->id(),
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'user.list',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-batch-1',
+        ));
         $clock->setNow($clock->now()->modify('+1 second'));
-        $bus->execute(new OperationRequest('role.list', [], new ExecutionContext($admin, 'corr-batch-1')));
+        $audits->append(new AuditRecord(
+            id: 'aud-read-2',
+            occurredAt: $clock->now(),
+            actorId: $admin->id(),
+            actorType: ActorType::Human,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'role.list',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-batch-1',
+        ));
         $clock->setNow($clock->now()->modify('+1 second'));
-        $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($agent, 'corr-agent-1')));
+        $audits->append(new AuditRecord(
+            id: 'aud-read-3',
+            occurredAt: $clock->now(),
+            actorId: $agent->id(),
+            actorType: ActorType::Agent,
+            onBehalfOf: $agent->onBehalfOf(),
+            sessionId: null,
+            operation: 'user.list',
+            target: null,
+            dryRun: false,
+            success: true,
+            correlationId: 'corr-agent-1',
+        ));
         $clock->setNow($clock->now()->modify('+1 second'));
 
         try {
@@ -1643,6 +1686,164 @@ final class UserOperationsTest extends TestCase
                 $this->assertArrayKeysAreSnakeCase($value, $context . '.' . (string) $key);
             }
         }
+    }
+
+    public function testCredentialBearingOperationsOptOutOfIdempotencyReplayAndProposals(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-14T09:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $registry = $this->getService($container, OperationRegistry::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+
+        $optedOutOperations = [
+            AgentTokenCreateOperation::NAME,
+            UserCreateOperation::NAME,
+            UserSetPasswordOperation::NAME,
+        ];
+
+        foreach ($registry->all() as $operation) {
+            $metadata = $operation->metadata();
+            $expected = !in_array($metadata->name, $optedOutOperations, true);
+            self::assertSame(
+                $expected,
+                $metadata->supportsIdempotencyReplay,
+                sprintf('Unexpected supportsIdempotencyReplay flag for operation "%s".', $metadata->name),
+            );
+            self::assertSame(
+                $expected,
+                $metadata->supportsProposals,
+                sprintf('Unexpected supportsProposals flag for operation "%s".', $metadata->name),
+            );
+        }
+
+        $spyStore = new class implements IdempotencyStoreInterface {
+            /** @var list<array{actorId: string, operation: string, key: string, inputHash: ?string}> */
+            private array $gets = [];
+
+            /** @var list<array{actorId: string, operation: string, key: string, result: OperationResult, inputHash: ?string}> */
+            private array $puts = [];
+
+            /**
+             * @return list<array{actorId: string, operation: string, key: string, inputHash: ?string}>
+             */
+            public function gets(): array
+            {
+                return $this->gets;
+            }
+
+            /**
+             * @return list<array{actorId: string, operation: string, key: string, result: OperationResult, inputHash: ?string}>
+             */
+            public function puts(): array
+            {
+                return $this->puts;
+            }
+
+            public function get(string $actorId, string $operation, string $key, ?string $inputHash = null): ?OperationResult
+            {
+                $this->gets[] = [
+                    'actorId' => $actorId,
+                    'operation' => $operation,
+                    'key' => $key,
+                    'inputHash' => $inputHash,
+                ];
+
+                return null;
+            }
+
+            public function put(
+                string $actorId,
+                string $operation,
+                string $key,
+                OperationResult $result,
+                ?string $inputHash = null,
+            ): void {
+                $this->puts[] = [
+                    'actorId' => $actorId,
+                    'operation' => $operation,
+                    'key' => $key,
+                    'result' => $result,
+                    'inputHash' => $inputHash,
+                ];
+            }
+        };
+
+        $bus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: $this->getService($container, PolicyEnforcerInterface::class),
+            schemaValidator: $this->getService($container, SchemaValidatorInterface::class),
+            auditLogger: $this->getService($container, AuditLoggerInterface::class),
+            idempotencyStore: $spyStore,
+            clock: $clock,
+        );
+
+        $roles->save(new Role('role-admin', 'admin', 'Administrator', ['*']));
+        $now = $clock->now();
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+        $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+
+        // 1. agent_token.create with idempotencyKey must NEVER touch IdempotencyStoreInterface
+        $tokenResult1 = $bus->execute(new OperationRequest(
+            operation: AgentTokenCreateOperation::NAME,
+            input: ['name' => 'bot-one', 'scopes' => ['user.read']],
+            context: new ExecutionContext($admin, 'corr-idem-tok-1', idempotencyKey: 'idem-tok-key'),
+        ));
+        self::assertIsString($tokenResult1->data['plaintext_token'] ?? null);
+        self::assertSame([], $spyStore->gets());
+        self::assertSame([], $spyStore->puts());
+
+        // Repeating with the same idempotencyKey issues a fresh token rather than replaying a cached secret
+        $tokenResult2 = $bus->execute(new OperationRequest(
+            operation: AgentTokenCreateOperation::NAME,
+            input: ['name' => 'bot-one', 'scopes' => ['user.read']],
+            context: new ExecutionContext($admin, 'corr-idem-tok-2', idempotencyKey: 'idem-tok-key'),
+        ));
+        self::assertIsString($tokenResult2->data['plaintext_token'] ?? null);
+        self::assertNotSame($tokenResult1->data['plaintext_token'], $tokenResult2->data['plaintext_token']);
+        self::assertSame([], $spyStore->gets());
+        self::assertSame([], $spyStore->puts());
+
+        // 2. user.create with password + idempotencyKey must NEVER touch IdempotencyStoreInterface
+        $createResult = $bus->execute(new OperationRequest(
+            operation: UserCreateOperation::NAME,
+            input: [
+                'username' => 'secret-user',
+                'email' => 'secret@example.com',
+                'password' => 'SuperSecretPassword!2026',
+            ],
+            context: new ExecutionContext($admin, 'corr-idem-usr-1', idempotencyKey: 'idem-usr-create-key'),
+        ));
+        /** @var array{id: string} $createdUser */
+        $createdUser = $createResult->data['user'];
+        self::assertSame([], $spyStore->gets());
+        self::assertSame([], $spyStore->puts());
+
+        // 3. user.set_password with idempotencyKey must NEVER touch IdempotencyStoreInterface
+        $bus->execute(new OperationRequest(
+            operation: UserSetPasswordOperation::NAME,
+            input: [
+                'user_id' => $createdUser['id'],
+                'password' => 'AnotherSecretPassword!2026',
+            ],
+            context: new ExecutionContext($admin, 'corr-idem-pw-1', idempotencyKey: 'idem-set-pw-key'),
+        ));
+        self::assertSame([], $spyStore->gets());
+        self::assertSame([], $spyStore->puts());
+
+        // 4. Control check: non-credential mutating operation DOES use IdempotencyStoreInterface
+        $bus->execute(new OperationRequest(
+            operation: RoleCreateOperation::NAME,
+            input: ['name' => 'viewer', 'label' => 'Viewer', 'permissions' => ['user.read']],
+            context: new ExecutionContext($admin, 'corr-idem-role-1', idempotencyKey: 'idem-role-key'),
+        ));
+        $puts = $spyStore->puts();
+        self::assertCount(1, $spyStore->gets());
+        self::assertCount(1, $puts);
+        self::assertSame([RoleCreateOperation::NAME], array_column($puts, 'operation'));
+        self::assertSame(['idem-role-key'], array_column($puts, 'key'));
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel

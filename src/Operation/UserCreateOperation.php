@@ -68,6 +68,8 @@ final readonly class UserCreateOperation implements OperationInterface
             requiredPermissions: ['user.write'],
             mutatesState: true,
             supportsDryRun: true,
+            supportsProposals: false,
+            supportsIdempotencyReplay: false,
         );
     }
 

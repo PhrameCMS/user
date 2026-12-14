@@ -5,7 +5,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.5",
-        "phramecms/core": "^0.3.1",
+        "phramecms/core": "^0.3.3",
         "phramecms/database": "^0.3",
         "psr/clock": "^1.0",
         "psr/container": "^2.0",

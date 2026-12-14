@@ -297,6 +297,7 @@ final class RbacPolicyEnforcerTest extends TestCase
                     inputSchema: ['type' => 'object'],
                     outputSchema: ['type' => 'object'],
                     requiredPermissions: ['entity.content.article.publish'],
+                    mutatesState: true,
                 );
             }
 
