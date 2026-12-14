@@ -76,6 +76,8 @@ final readonly class UserSetPasswordOperation implements OperationInterface
             requiredPermissions: ['user.write'],
             mutatesState: true,
             supportsDryRun: true,
+            supportsProposals: false,
+            supportsIdempotencyReplay: false,
         );
     }
 
