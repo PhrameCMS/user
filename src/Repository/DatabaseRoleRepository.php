@@ -7,6 +7,7 @@ namespace PhrameCms\User\Repository;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Schema\UserSchemaInstaller;
@@ -38,7 +39,7 @@ final readonly class DatabaseRoleRepository implements RoleRepositoryInterface
     }
 
     /**
-     * @throws UserException
+     * @throws ResourceConflictException|UserException
      */
     public function save(Role $role): void
     {
@@ -66,7 +67,7 @@ final readonly class DatabaseRoleRepository implements RoleRepositoryInterface
                     ->update($payload);
             }
         } catch (UniqueConstraintViolationException $e) {
-            throw new UserException(
+            throw new ResourceConflictException(
                 sprintf('A role with name "%s" already exists.', $role->name),
                 0,
                 $e,
