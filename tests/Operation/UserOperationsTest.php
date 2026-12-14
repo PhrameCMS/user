@@ -14,6 +14,7 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Core\Operation\ExecutionContext;
@@ -53,6 +54,7 @@ use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\Security\AuthenticatedActor;
 use PhrameCms\User\Tests\Support\FixedClock;
+use PhrameCms\User\Tests\Support\SpyLoggerChannelFactory;
 use PhrameCms\User\UserModule;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
@@ -1844,6 +1846,49 @@ final class UserOperationsTest extends TestCase
         self::assertCount(1, $puts);
         self::assertSame([RoleCreateOperation::NAME], array_column($puts, 'operation'));
         self::assertSame(['idem-role-key'], array_column($puts, 'key'));
+    }
+
+    public function testDuplicateUserExceptionIsLoggedAtDebugByOperationBus(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-12-14T09:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+        $roles->save(new Role('role-admin', 'admin', 'Administrator', ['*']));
+        $now = $clock->now();
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+        $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+
+        $loggerFactory = new SpyLoggerChannelFactory();
+        $bus = new OperationBus(
+            registry: $this->getService($container, OperationRegistry::class),
+            policyEnforcer: $this->getService($container, PolicyEnforcerInterface::class),
+            schemaValidator: $this->getService($container, SchemaValidatorInterface::class),
+            auditLogger: $this->getService($container, AuditLoggerInterface::class),
+            clock: $clock,
+            loggerFactory: $loggerFactory,
+        );
+
+        $this->assertThrows(DuplicateUserException::class, static function () use ($bus, $admin): void {
+            $bus->execute(new OperationRequest(
+                operation: UserCreateOperation::NAME,
+                input: [
+                    'username' => 'admin',
+                    'email' => 'other@example.com',
+                ],
+                context: new ExecutionContext($admin, 'corr-dup-user'),
+            ));
+        });
+
+        $records = $loggerFactory->records();
+        self::assertCount(1, $records);
+        self::assertSame(OperationBus::LOG_CHANNEL, $records[0]['channel']);
+        self::assertSame('debug', $records[0]['level']);
+        self::assertSame(UserCreateOperation::NAME, $records[0]['context']['operation'] ?? null);
+        self::assertSame(DuplicateUserException::class, $records[0]['context']['exception'] ?? null);
+        self::assertSame(DomainErrorCategory::Conflict->value, $records[0]['context']['error_category'] ?? null);
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel
