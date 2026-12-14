@@ -14,7 +14,7 @@ use PhrameCms\User\Contract\OneTimeLoginTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\SessionRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 use PhrameCms\User\Security\PasswordHasher;
@@ -200,7 +200,7 @@ final readonly class UserSetPasswordOperation implements OperationInterface
         if ($userId !== null && $username !== null) {
             $byId = $this->users->findById($userId);
             if ($byId === null) {
-                throw new UserException(sprintf('User "%s" was not found.', $userId));
+                throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $userId));
             }
 
             $byUsername = $this->users->findByUsername($username);
@@ -218,7 +218,7 @@ final readonly class UserSetPasswordOperation implements OperationInterface
         if ($userId !== null) {
             $user = $this->users->findById($userId);
             if ($user === null) {
-                throw new UserException(sprintf('User "%s" was not found.', $userId));
+                throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $userId));
             }
 
             return $user;
@@ -227,7 +227,7 @@ final readonly class UserSetPasswordOperation implements OperationInterface
         $resolvedUsername = (string) $username;
         $user = $this->users->findByUsername($resolvedUsername);
         if ($user === null) {
-            throw new UserException(sprintf('User "%s" was not found.', $resolvedUsername));
+            throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $resolvedUsername));
         }
 
         return $user;

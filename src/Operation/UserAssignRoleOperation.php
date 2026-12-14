@@ -10,7 +10,7 @@ use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 use PhrameCms\User\Security\ActorAuthorizationResolver;
 use PhrameCms\User\Security\AuthenticatedActor;
 
@@ -74,12 +74,12 @@ final readonly class UserAssignRoleOperation implements OperationInterface
 
         $user = $this->users->findById($userId);
         if ($user === null) {
-            throw new UserException(sprintf('User "%s" was not found.', $userId));
+            throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $userId));
         }
 
         $role = $this->roles->findById($roleId);
         if ($role === null) {
-            throw new UserException(sprintf('Role "%s" was not found.', $roleId));
+            throw new ResourceNotFoundException(sprintf('Role "%s" was not found.', $roleId));
         }
 
         ActorAuthorizationResolver::assertActorCoversPermissions(

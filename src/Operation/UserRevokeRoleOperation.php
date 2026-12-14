@@ -10,7 +10,8 @@ use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Exception\UserException;
+use PhrameCms\User\Exception\InvalidUserStateException;
+use PhrameCms\User\Exception\ResourceNotFoundException;
 
 final readonly class UserRevokeRoleOperation implements OperationInterface
 {
@@ -62,11 +63,11 @@ final readonly class UserRevokeRoleOperation implements OperationInterface
 
         $user = $this->users->findById($userId);
         if ($user === null) {
-            throw new UserException(sprintf('User "%s" was not found.', $userId));
+            throw new ResourceNotFoundException(sprintf('User "%s" was not found.', $userId));
         }
 
         if ($this->roles->findById($roleId) === null) {
-            throw new UserException(sprintf('Role "%s" was not found.', $roleId));
+            throw new ResourceNotFoundException(sprintf('Role "%s" was not found.', $roleId));
         }
 
         $beforeRoles = $user->roleIds;
@@ -87,7 +88,7 @@ final readonly class UserRevokeRoleOperation implements OperationInterface
                 && !$retainsAdminRole
                 && !OperationSupport::hasAnotherActiveUserWithAnyRole($this->users, $adminRoleIds, $user->id)
             ) {
-                throw new UserException('Cannot revoke the last admin role from the last active admin user.');
+                throw new InvalidUserStateException('Cannot revoke the last admin role from the last active admin user.');
             }
         }
 

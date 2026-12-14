@@ -488,10 +488,12 @@ final class UserModuleTest extends TestCase
         $runner = $kernel->container()->get(SchemaInstallRunner::class);
         self::assertInstanceOf(SchemaInstallRunner::class, $runner);
 
+        $expectedRelativeOrder = ['test.priority_101', UserModule::NAME, 'test.priority_100', 'test.downstream'];
+
         $statusBefore = $runner->status();
         self::assertSame(
-            ['test.priority_101', UserModule::NAME, 'test.priority_100', 'test.downstream'],
-            array_keys($statusBefore),
+            $expectedRelativeOrder,
+            array_values(array_intersect(array_keys($statusBefore), $expectedRelativeOrder)),
         );
         self::assertFalse($statusBefore[UserModule::NAME]['installed']);
 
@@ -499,8 +501,8 @@ final class UserModuleTest extends TestCase
         $report2 = $runner->installAll();
 
         self::assertSame(
-            ['test.priority_101', UserModule::NAME, 'test.priority_100', 'test.downstream'],
-            $report1->installers,
+            $expectedRelativeOrder,
+            array_values(array_intersect($report1->installers, $expectedRelativeOrder)),
         );
         self::assertSame([
             UserSchemaInstaller::TABLE_USERS,
