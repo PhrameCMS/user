@@ -41,11 +41,11 @@ final class UserSessionModelTest extends TestCase
 
         $expected = [
             'id' => 'sess-1',
-            'userId' => 'usr-1',
-            'expiresAt' => '2026-11-24T16:00:00+00:00',
-            'revokedAt' => '2026-11-24T10:30:00+00:00',
-            'lastSeenAt' => '2026-11-24T09:15:45+00:00',
-            'createdAt' => '2026-11-24T08:00:00+00:00',
+            'user_id' => 'usr-1',
+            'expires_at' => '2026-11-24T16:00:00+00:00',
+            'revoked_at' => '2026-11-24T10:30:00+00:00',
+            'last_seen_at' => '2026-11-24T09:15:45+00:00',
+            'created_at' => '2026-11-24T08:00:00+00:00',
         ];
 
         $array = $session->toArray();
@@ -53,7 +53,9 @@ final class UserSessionModelTest extends TestCase
         self::assertArrayNotHasKey('tokenHash', $array);
         self::assertArrayNotHasKey('token_hash', $array);
         self::assertArrayNotHasKey('plaintextToken', $array);
+        self::assertArrayNotHasKey('plaintext_token', $array);
         self::assertArrayNotHasKey('csrfToken', $array);
+        self::assertArrayNotHasKey('csrf_token', $array);
 
         self::assertSame($expected, $session->jsonSerialize());
         self::assertSame($expected, $session->__debugInfo());
@@ -82,11 +84,11 @@ final class UserSessionModelTest extends TestCase
         self::assertNull($session->tokenHash());
         self::assertSame([
             'id' => 'sess-2',
-            'userId' => 'usr-2',
-            'expiresAt' => '2026-11-24T16:00:00+00:00',
-            'revokedAt' => null,
-            'lastSeenAt' => null,
-            'createdAt' => '2026-11-24T08:00:00+00:00',
+            'user_id' => 'usr-2',
+            'expires_at' => '2026-11-24T16:00:00+00:00',
+            'revoked_at' => null,
+            'last_seen_at' => null,
+            'created_at' => '2026-11-24T08:00:00+00:00',
         ], $session->toArray());
 
         $plaintext = str_repeat('f', 64);

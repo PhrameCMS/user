@@ -15,13 +15,13 @@ final readonly class IssuedOneTimeLoginToken
     ) {}
 
     /**
-     * @return array{token: OneTimeLoginToken, plaintextToken: string}
+     * @return array{token: OneTimeLoginToken, plaintext_token: string}
      */
     public function __debugInfo(): array
     {
         return [
             'token' => $this->token,
-            'plaintextToken' => '[REDACTED]',
+            'plaintext_token' => '[REDACTED]',
         ];
     }
 }

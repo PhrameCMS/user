@@ -295,9 +295,9 @@ final class UserOperationsTest extends TestCase
         self::assertIsArray($revokeResult->diff);
         /** @var array{before: array<string, mixed>, after: array<string, mixed>} $revokeDiff */
         $revokeDiff = $revokeResult->diff;
-        self::assertArrayHasKey('revokedAt', $revokeDiff['before']);
-        self::assertNull($revokeDiff['before']['revokedAt']);
-        self::assertNotNull($revokeDiff['after']['revokedAt'] ?? null);
+        self::assertArrayHasKey('revoked_at', $revokeDiff['before']);
+        self::assertNull($revokeDiff['before']['revoked_at']);
+        self::assertNotNull($revokeDiff['after']['revoked_at'] ?? null);
         self::assertNotNull($tokens->findById('tok-reader')?->revokedAt);
 
         // Idempotent second revoke returns revoked: false
@@ -684,11 +684,14 @@ final class UserOperationsTest extends TestCase
             ],
             new ExecutionContext($admin, 'c-gen-u1'),
         ));
-        /** @var array{id: string, active: bool, roleIds: list<string>} $u1 */
+        /** @var array{id: string, active: bool, role_ids: list<string>, created_at: string, updated_at: string} $u1 */
         $u1 = $u1Res->data['user'];
         self::assertStringStartsWith('usr_', $u1['id']);
         self::assertFalse($u1['active']);
-        self::assertSame([$createdRole['id']], $u1['roleIds']);
+        self::assertSame([$createdRole['id']], $u1['role_ids']);
+        self::assertArrayHasKey('created_at', $u1);
+        self::assertArrayHasKey('updated_at', $u1);
+        self::assertArrayNotHasKey('roleIds', $u1);
 
         // Live user with password -> verifyPassword works via DatabaseUserRepository
         $u2Res = $bus->execute(new OperationRequest(
@@ -724,11 +727,16 @@ final class UserOperationsTest extends TestCase
             ],
             new ExecutionContext($admin, 'c-gen-t1'),
         ));
-        /** @var array{id: string, onBehalfOf: string|null, expiresAt: string|null, scopes: list<string>} $t1 */
+        /** @var array{id: string, token_prefix: string, on_behalf_of: string|null, expires_at: string|null, revoked_at: string|null, last_used_at: string|null, created_at: string, scopes: list<string>} $t1 */
         $t1 = $t1Res->data['token'];
         self::assertStringStartsWith('tok_', $t1['id']);
-        self::assertNull($t1['onBehalfOf']);
-        self::assertNull($t1['expiresAt']);
+        self::assertArrayHasKey('token_prefix', $t1);
+        self::assertNull($t1['on_behalf_of']);
+        self::assertNull($t1['expires_at']);
+        self::assertNull($t1['revoked_at']);
+        self::assertNull($t1['last_used_at']);
+        self::assertArrayHasKey('created_at', $t1);
+        self::assertArrayNotHasKey('tokenPrefix', $t1);
         self::assertSame([], $t1['scopes']);
 
         // Token list pagination
@@ -1527,6 +1535,114 @@ final class UserOperationsTest extends TestCase
                 context: new ExecutionContext($writerActor, 'c-create-anon-unauth'),
             ));
         });
+    }
+
+    public function testAllOperationOutputSchemasAndModelPayloadsUseSnakeCaseKeys(): void
+    {
+        $clock = new FixedClock(new DateTimeImmutable('2026-11-23T12:00:00+00:00', new DateTimeZone('UTC')));
+        $kernel = $this->bootKernelWithClock(new InMemoryConnection(), $clock);
+        $container = $kernel->container();
+
+        $bus = $this->getService($container, OperationBus::class);
+        $registry = $this->getService($container, OperationRegistry::class);
+        $roles = $this->getService($container, RoleRepositoryInterface::class);
+        $users = $this->getService($container, UserRepositoryInterface::class);
+
+        $roles->save(new Role('role-admin', 'admin', 'Administrator', ['*']));
+        $now = $clock->now();
+        $users->save(new User('usr-admin', 'admin', 'admin@example.com', true, ['role-admin'], $now, $now));
+        $admin = new AuthenticatedActor('usr-admin', ActorType::Human, roleIds: ['role-admin']);
+
+        foreach ($registry->all() as $operation) {
+            $schema = $operation->metadata()->outputSchema;
+            $this->assertSchemaPropertyNamesAreSnakeCase($schema, $operation->metadata()->name);
+        }
+
+        $userCreate = $bus->execute(new OperationRequest(
+            'user.create',
+            ['username' => 'snake-user', 'email' => 'snake@example.com'],
+            new ExecutionContext($admin, 'c-snake-u-create'),
+        ));
+        $this->assertArrayKeysAreSnakeCase($userCreate->data, 'user.create');
+
+        /** @var array{id: string} $createdUser */
+        $createdUser = $userCreate->data['user'];
+
+        $userList = $bus->execute(new OperationRequest('user.list', [], new ExecutionContext($admin, 'c-snake-u-list')));
+        $this->assertArrayKeysAreSnakeCase($userList->data, 'user.list');
+
+        $userUpdate = $bus->execute(new OperationRequest(
+            'user.update',
+            ['user_id' => $createdUser['id'], 'email' => 'snake2@example.com'],
+            new ExecutionContext($admin, 'c-snake-u-update'),
+        ));
+        $this->assertArrayKeysAreSnakeCase($userUpdate->data, 'user.update');
+
+        $tokenCreate = $bus->execute(new OperationRequest(
+            'agent_token.create',
+            ['name' => 'snake-bot', 'scopes' => ['user.read']],
+            new ExecutionContext($admin, 'c-snake-t-create'),
+        ));
+        $this->assertArrayKeysAreSnakeCase($tokenCreate->data, 'agent_token.create');
+
+        /** @var array{id: string} $createdToken */
+        $createdToken = $tokenCreate->data['token'];
+
+        $tokenList = $bus->execute(new OperationRequest('agent_token.list', [], new ExecutionContext($admin, 'c-snake-t-list')));
+        $this->assertArrayKeysAreSnakeCase($tokenList->data, 'agent_token.list');
+
+        $tokenRevoke = $bus->execute(new OperationRequest(
+            'agent_token.revoke',
+            ['token_id' => $createdToken['id']],
+            new ExecutionContext($admin, 'c-snake-t-revoke'),
+        ));
+        $this->assertArrayKeysAreSnakeCase($tokenRevoke->data, 'agent_token.revoke');
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     */
+    private function assertSchemaPropertyNamesAreSnakeCase(array $schema, string $context): void
+    {
+        if (isset($schema['required']) && is_array($schema['required'])) {
+            foreach ($schema['required'] as $field) {
+                self::assertIsString($field);
+                self::assertMatchesRegularExpression('/^[a-z][a-z0-9_]*$/', $field, sprintf('%s outputSchema required key "%s" must be snake_case.', $context, $field));
+            }
+        }
+
+        if (isset($schema['properties']) && is_array($schema['properties'])) {
+            foreach ($schema['properties'] as $name => $subSchema) {
+                self::assertIsString($name);
+                self::assertMatchesRegularExpression('/^[a-z][a-z0-9_]*$/', $name, sprintf('%s outputSchema property "%s" must be snake_case.', $context, $name));
+                if (is_array($subSchema)) {
+                    /** @var array<string, mixed> $nested */
+                    $nested = $subSchema;
+                    $this->assertSchemaPropertyNamesAreSnakeCase($nested, $context . '.' . $name);
+                }
+            }
+        }
+
+        if (isset($schema['items']) && is_array($schema['items'])) {
+            /** @var array<string, mixed> $items */
+            $items = $schema['items'];
+            $this->assertSchemaPropertyNamesAreSnakeCase($items, $context . '[]');
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $payload
+     */
+    private function assertArrayKeysAreSnakeCase(array $payload, string $context): void
+    {
+        foreach ($payload as $key => $value) {
+            if (is_string($key)) {
+                self::assertMatchesRegularExpression('/^[a-z][a-z0-9_]*$/', $key, sprintf('%s payload key "%s" must be snake_case.', $context, $key));
+            }
+            if (is_array($value)) {
+                $this->assertArrayKeysAreSnakeCase($value, $context . '.' . (string) $key);
+            }
+        }
     }
 
     private function bootKernelWithClock(ConnectionInterface $connection, FixedClock $clock): Kernel

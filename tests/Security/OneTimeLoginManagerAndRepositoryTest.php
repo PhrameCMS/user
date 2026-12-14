@@ -49,9 +49,10 @@ final class OneTimeLoginManagerAndRepositoryTest extends TestCase
         $expectedHash = hash('sha256', $issued->plaintextToken);
         self::assertSame($expectedHash, $issued->token->tokenHash());
         self::assertArrayNotHasKey('tokenHash', $issued->token->toArray());
+        self::assertArrayNotHasKey('token_hash', $issued->token->toArray());
         self::assertArrayNotHasKey('tokenHash', $issued->token->jsonSerialize());
         self::assertArrayNotHasKey('tokenHash', $issued->token->__debugInfo());
-        self::assertSame('[REDACTED]', $issued->__debugInfo()['plaintextToken']);
+        self::assertSame('[REDACTED]', $issued->__debugInfo()['plaintext_token']);
 
         $rawRow = $env['connection']->query()
             ->table(UserSchemaInstaller::TABLE_ONE_TIME_TOKENS)

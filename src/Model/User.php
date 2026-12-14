@@ -50,9 +50,9 @@ final readonly class User implements DisplayableInterface, JsonSerializable
      *     username: string,
      *     email: string,
      *     active: bool,
-     *     roleIds: list<string>,
-     *     createdAt: string,
-     *     updatedAt: string,
+     *     role_ids: list<string>,
+     *     created_at: string,
+     *     updated_at: string,
      * }
      */
     public function toArray(): array
@@ -62,9 +62,9 @@ final readonly class User implements DisplayableInterface, JsonSerializable
             'username' => $this->username,
             'email' => $this->email,
             'active' => $this->active,
-            'roleIds' => $this->roleIds,
-            'createdAt' => $this->createdAt->format(DateTimeInterface::ATOM),
-            'updatedAt' => $this->updatedAt->format(DateTimeInterface::ATOM),
+            'role_ids' => $this->roleIds,
+            'created_at' => $this->createdAt->format(DateTimeInterface::ATOM),
+            'updated_at' => $this->updatedAt->format(DateTimeInterface::ATOM),
         ];
     }
 
@@ -74,9 +74,9 @@ final readonly class User implements DisplayableInterface, JsonSerializable
      *     username: string,
      *     email: string,
      *     active: bool,
-     *     roleIds: list<string>,
-     *     createdAt: string,
-     *     updatedAt: string,
+     *     role_ids: list<string>,
+     *     created_at: string,
+     *     updated_at: string,
      * }
      */
     public function jsonSerialize(): array
@@ -90,9 +90,9 @@ final readonly class User implements DisplayableInterface, JsonSerializable
      *     username: string,
      *     email: string,
      *     active: bool,
-     *     roleIds: list<string>,
-     *     createdAt: string,
-     *     updatedAt: string,
+     *     role_ids: list<string>,
+     *     created_at: string,
+     *     updated_at: string,
      * }
      */
     public function __debugInfo(): array
