@@ -45,13 +45,13 @@ final readonly class AgentToken implements DisplayableInterface, JsonSerializabl
      * @return array{
      *     id: string,
      *     name: string,
-     *     tokenPrefix: string,
+     *     token_prefix: string,
      *     scopes: list<string>,
-     *     onBehalfOf: string|null,
-     *     expiresAt: string|null,
-     *     revokedAt: string|null,
-     *     lastUsedAt: string|null,
-     *     createdAt: string,
+     *     on_behalf_of: string|null,
+     *     expires_at: string|null,
+     *     revoked_at: string|null,
+     *     last_used_at: string|null,
+     *     created_at: string,
      * }
      */
     public function toArray(): array
@@ -59,13 +59,13 @@ final readonly class AgentToken implements DisplayableInterface, JsonSerializabl
         return [
             'id' => $this->id,
             'name' => $this->name,
-            'tokenPrefix' => $this->tokenPrefix,
+            'token_prefix' => $this->tokenPrefix,
             'scopes' => $this->scopes,
-            'onBehalfOf' => $this->onBehalfOf,
-            'expiresAt' => $this->expiresAt?->format(DateTimeInterface::ATOM),
-            'revokedAt' => $this->revokedAt?->format(DateTimeInterface::ATOM),
-            'lastUsedAt' => $this->lastUsedAt?->format(DateTimeInterface::ATOM),
-            'createdAt' => $this->createdAt->format(DateTimeInterface::ATOM),
+            'on_behalf_of' => $this->onBehalfOf,
+            'expires_at' => $this->expiresAt?->format(DateTimeInterface::ATOM),
+            'revoked_at' => $this->revokedAt?->format(DateTimeInterface::ATOM),
+            'last_used_at' => $this->lastUsedAt?->format(DateTimeInterface::ATOM),
+            'created_at' => $this->createdAt->format(DateTimeInterface::ATOM),
         ];
     }
 
@@ -73,13 +73,13 @@ final readonly class AgentToken implements DisplayableInterface, JsonSerializabl
      * @return array{
      *     id: string,
      *     name: string,
-     *     tokenPrefix: string,
+     *     token_prefix: string,
      *     scopes: list<string>,
-     *     onBehalfOf: string|null,
-     *     expiresAt: string|null,
-     *     revokedAt: string|null,
-     *     lastUsedAt: string|null,
-     *     createdAt: string,
+     *     on_behalf_of: string|null,
+     *     expires_at: string|null,
+     *     revoked_at: string|null,
+     *     last_used_at: string|null,
+     *     created_at: string,
      * }
      */
     public function jsonSerialize(): array
@@ -91,13 +91,13 @@ final readonly class AgentToken implements DisplayableInterface, JsonSerializabl
      * @return array{
      *     id: string,
      *     name: string,
-     *     tokenPrefix: string,
+     *     token_prefix: string,
      *     scopes: list<string>,
-     *     onBehalfOf: string|null,
-     *     expiresAt: string|null,
-     *     revokedAt: string|null,
-     *     lastUsedAt: string|null,
-     *     createdAt: string,
+     *     on_behalf_of: string|null,
+     *     expires_at: string|null,
+     *     revoked_at: string|null,
+     *     last_used_at: string|null,
+     *     created_at: string,
      * }
      */
     public function __debugInfo(): array

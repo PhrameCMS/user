@@ -18,11 +18,11 @@ final readonly class IssuedSession
      * @return array{
      *     session: array{
      *         id: string,
-     *         userId: string,
-     *         expiresAt: string,
-     *         revokedAt: string|null,
-     *         lastSeenAt: string|null,
-     *         createdAt: string,
+     *         user_id: string,
+     *         expires_at: string,
+     *         revoked_at: string|null,
+     *         last_seen_at: string|null,
+     *         created_at: string,
      *     },
      * }
      */

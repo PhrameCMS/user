@@ -66,13 +66,13 @@ final class RoleAndAgentTokenModelTest extends TestCase
         $expected = [
             'id' => 'tok-1',
             'name' => 'ci-content-bot',
-            'tokenPrefix' => 'phm_agent_ab',
+            'token_prefix' => 'phm_agent_ab',
             'scopes' => ['entity.content.article.create_draft', 'config.read'],
-            'onBehalfOf' => 'usr-1',
-            'expiresAt' => '2026-12-23T08:00:00+00:00',
-            'revokedAt' => '2026-11-24T09:30:00+00:00',
-            'lastUsedAt' => '2026-11-23T12:15:45+00:00',
-            'createdAt' => '2026-11-23T08:00:00+00:00',
+            'on_behalf_of' => 'usr-1',
+            'expires_at' => '2026-12-23T08:00:00+00:00',
+            'revoked_at' => '2026-11-24T09:30:00+00:00',
+            'last_used_at' => '2026-11-23T12:15:45+00:00',
+            'created_at' => '2026-11-23T08:00:00+00:00',
         ];
 
         $array = $token->toArray();
@@ -80,6 +80,7 @@ final class RoleAndAgentTokenModelTest extends TestCase
         self::assertArrayNotHasKey('tokenHash', $array);
         self::assertArrayNotHasKey('token_hash', $array);
         self::assertArrayNotHasKey('plaintextToken', $array);
+        self::assertArrayNotHasKey('plaintext_token', $array);
 
         self::assertSame($expected, $token->jsonSerialize());
         self::assertSame($expected, $token->__debugInfo());
@@ -108,13 +109,13 @@ final class RoleAndAgentTokenModelTest extends TestCase
         self::assertSame([
             'id' => 'tok-2',
             'name' => 'readonly-agent',
-            'tokenPrefix' => 'phm_agent_cd',
+            'token_prefix' => 'phm_agent_cd',
             'scopes' => ['config.read'],
-            'onBehalfOf' => null,
-            'expiresAt' => null,
-            'revokedAt' => null,
-            'lastUsedAt' => null,
-            'createdAt' => '2026-11-23T10:00:00+00:00',
+            'on_behalf_of' => null,
+            'expires_at' => null,
+            'revoked_at' => null,
+            'last_used_at' => null,
+            'created_at' => '2026-11-23T10:00:00+00:00',
         ], $token->toArray());
 
         $plaintext = 'phm_agent_cd_full_plaintext_token_once';
@@ -126,7 +127,7 @@ final class RoleAndAgentTokenModelTest extends TestCase
 
         $debugInfo = $issued->__debugInfo();
         self::assertSame($token, $debugInfo['token']);
-        self::assertSame('[REDACTED]', $debugInfo['plaintextToken']);
+        self::assertSame('[REDACTED]', $debugInfo['plaintext_token']);
         $printed = print_r($issued, true);
         self::assertStringContainsString('[REDACTED]', $printed);
         self::assertStringNotContainsString($plaintext, $printed);

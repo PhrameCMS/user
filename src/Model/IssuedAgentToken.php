@@ -15,13 +15,13 @@ final readonly class IssuedAgentToken
     ) {}
 
     /**
-     * @return array{token: AgentToken, plaintextToken: string}
+     * @return array{token: AgentToken, plaintext_token: string}
      */
     public function __debugInfo(): array
     {
         return [
             'token' => $this->token,
-            'plaintextToken' => '[REDACTED]',
+            'plaintext_token' => '[REDACTED]',
         ];
     }
 }

@@ -38,9 +38,9 @@ final class UserModelTest extends TestCase
             'username' => 'alice',
             'email' => 'alice@example.com',
             'active' => true,
-            'roleIds' => ['role-editor', 'role-author'],
-            'createdAt' => '2026-11-23T10:15:30+00:00',
-            'updatedAt' => '2026-11-23T11:45:00+00:00',
+            'role_ids' => ['role-editor', 'role-author'],
+            'created_at' => '2026-11-23T10:15:30+00:00',
+            'updated_at' => '2026-11-23T11:45:00+00:00',
         ];
 
         $array = $user->toArray();
@@ -72,7 +72,7 @@ final class UserModelTest extends TestCase
 
         self::assertNull($user->passwordHash());
         self::assertFalse($user->toArray()['active']);
-        self::assertSame([], $user->toArray()['roleIds']);
+        self::assertSame([], $user->toArray()['role_ids']);
     }
 
     public function testDisplayLabelReturnsTrimmedUsernameOrFallsBackToId(): void

@@ -32,33 +32,33 @@ final readonly class UserSession implements JsonSerializable
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
-     *     expiresAt: string,
-     *     revokedAt: string|null,
-     *     lastSeenAt: string|null,
-     *     createdAt: string,
+     *     user_id: string,
+     *     expires_at: string,
+     *     revoked_at: string|null,
+     *     last_seen_at: string|null,
+     *     created_at: string,
      * }
      */
     public function toArray(): array
     {
         return [
             'id' => $this->id,
-            'userId' => $this->userId,
-            'expiresAt' => $this->expiresAt->format(DateTimeInterface::ATOM),
-            'revokedAt' => $this->revokedAt?->format(DateTimeInterface::ATOM),
-            'lastSeenAt' => $this->lastSeenAt?->format(DateTimeInterface::ATOM),
-            'createdAt' => $this->createdAt->format(DateTimeInterface::ATOM),
+            'user_id' => $this->userId,
+            'expires_at' => $this->expiresAt->format(DateTimeInterface::ATOM),
+            'revoked_at' => $this->revokedAt?->format(DateTimeInterface::ATOM),
+            'last_seen_at' => $this->lastSeenAt?->format(DateTimeInterface::ATOM),
+            'created_at' => $this->createdAt->format(DateTimeInterface::ATOM),
         ];
     }
 
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
-     *     expiresAt: string,
-     *     revokedAt: string|null,
-     *     lastSeenAt: string|null,
-     *     createdAt: string,
+     *     user_id: string,
+     *     expires_at: string,
+     *     revoked_at: string|null,
+     *     last_seen_at: string|null,
+     *     created_at: string,
      * }
      */
     public function jsonSerialize(): array
@@ -69,11 +69,11 @@ final readonly class UserSession implements JsonSerializable
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
-     *     expiresAt: string,
-     *     revokedAt: string|null,
-     *     lastSeenAt: string|null,
-     *     createdAt: string,
+     *     user_id: string,
+     *     expires_at: string,
+     *     revoked_at: string|null,
+     *     last_seen_at: string|null,
+     *     created_at: string,
      * }
      */
     public function __debugInfo(): array

@@ -31,36 +31,36 @@ final readonly class OneTimeLoginToken implements JsonSerializable
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
+     *     user_id: string,
      *     purpose: string,
-     *     expiresAt: string,
-     *     consumedAt: string|null,
-     *     createdAt: string,
-     *     redirectPath: string|null,
+     *     expires_at: string,
+     *     consumed_at: string|null,
+     *     created_at: string,
+     *     redirect_path: string|null,
      * }
      */
     public function toArray(): array
     {
         return [
             'id' => $this->id,
-            'userId' => $this->userId,
+            'user_id' => $this->userId,
             'purpose' => $this->purpose->value,
-            'expiresAt' => $this->expiresAt->format(DateTimeInterface::ATOM),
-            'consumedAt' => $this->consumedAt?->format(DateTimeInterface::ATOM),
-            'createdAt' => $this->createdAt->format(DateTimeInterface::ATOM),
-            'redirectPath' => $this->redirectPath,
+            'expires_at' => $this->expiresAt->format(DateTimeInterface::ATOM),
+            'consumed_at' => $this->consumedAt?->format(DateTimeInterface::ATOM),
+            'created_at' => $this->createdAt->format(DateTimeInterface::ATOM),
+            'redirect_path' => $this->redirectPath,
         ];
     }
 
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
+     *     user_id: string,
      *     purpose: string,
-     *     expiresAt: string,
-     *     consumedAt: string|null,
-     *     createdAt: string,
-     *     redirectPath: string|null,
+     *     expires_at: string,
+     *     consumed_at: string|null,
+     *     created_at: string,
+     *     redirect_path: string|null,
      * }
      */
     public function jsonSerialize(): array
@@ -71,12 +71,12 @@ final readonly class OneTimeLoginToken implements JsonSerializable
     /**
      * @return array{
      *     id: string,
-     *     userId: string,
+     *     user_id: string,
      *     purpose: string,
-     *     expiresAt: string,
-     *     consumedAt: string|null,
-     *     createdAt: string,
-     *     redirectPath: string|null,
+     *     expires_at: string,
+     *     consumed_at: string|null,
+     *     created_at: string,
+     *     redirect_path: string|null,
      * }
      */
     public function __debugInfo(): array
