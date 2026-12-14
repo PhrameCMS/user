@@ -6,9 +6,13 @@ namespace PhrameCms\User\Tests\Security;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\User\Exception\AuthenticationException;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Exception\TokenExpiredException;
 use PhrameCms\User\Exception\TokenRevokedException;
 use PhrameCms\User\Exception\UserException;
@@ -215,5 +219,47 @@ final class AgentTokenManagerAndRepositoryTest extends TestCase
 
         $this->expectException(UserException::class);
         $this->repository->list(offset: -1);
+    }
+
+    public function testRepositorySaveMapsDuplicateTokenHashToResourceConflictException(): void
+    {
+        $now = $this->clock->now();
+        $sharedHash = hash('sha256', 'shared-token-value');
+
+        $this->repository->save(new AgentToken(
+            id: 'tok-dup-1',
+            name: 'first-bot',
+            tokenPrefix: 'phm_agent_aa',
+            scopes: ['entity.read'],
+            onBehalfOf: null,
+            expiresAt: null,
+            revokedAt: null,
+            lastUsedAt: null,
+            createdAt: $now,
+            tokenHash: $sharedHash,
+        ));
+
+        try {
+            $this->repository->save(new AgentToken(
+                id: 'tok-dup-2',
+                name: 'second-bot',
+                tokenPrefix: 'phm_agent_bb',
+                scopes: ['entity.read'],
+                onBehalfOf: null,
+                expiresAt: null,
+                revokedAt: null,
+                lastUsedAt: null,
+                createdAt: $now,
+                tokenHash: $sharedHash,
+            ));
+            self::fail('Expected ResourceConflictException on duplicate token_hash insert.');
+        } catch (ResourceConflictException $e) {
+            self::assertInstanceOf(UserException::class, $e);
+            self::assertInstanceOf(ClientErrorExceptionInterface::class, $e);
+            self::assertSame(DomainErrorCategory::Conflict, $e->errorCategory());
+            self::assertSame(0, $e->getCode());
+            self::assertSame('Agent token "tok-dup-2" violates a unique constraint.', $e->getMessage());
+            self::assertInstanceOf(UniqueConstraintViolationException::class, $e->getPrevious());
+        }
     }
 }

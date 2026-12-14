@@ -9,6 +9,7 @@ use DateTimeZone;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\AgentToken;
 use PhrameCms\User\Schema\UserSchemaInstaller;
@@ -41,7 +42,7 @@ final readonly class DatabaseAgentTokenRepository implements AgentTokenRepositor
     }
 
     /**
-     * @throws UserException
+     * @throws ResourceConflictException|UserException
      */
     public function save(AgentToken $token): void
     {
@@ -84,7 +85,7 @@ final readonly class DatabaseAgentTokenRepository implements AgentTokenRepositor
                     ->update($payload);
             }
         } catch (UniqueConstraintViolationException $e) {
-            throw new UserException(
+            throw new ResourceConflictException(
                 sprintf('Agent token "%s" violates a unique constraint.', $token->id),
                 0,
                 $e,

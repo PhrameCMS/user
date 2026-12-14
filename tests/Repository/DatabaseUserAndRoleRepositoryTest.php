@@ -6,8 +6,12 @@ namespace PhrameCms\User\Tests\Repository;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\User\Exception\DuplicateUserException;
+use PhrameCms\User\Exception\ResourceConflictException;
 use PhrameCms\User\Exception\UserException;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
@@ -333,5 +337,33 @@ final class DatabaseUserAndRoleRepositoryTest extends TestCase
 
         $this->roles->delete('role-temp');
         self::assertNull($this->roles->findById('role-temp'));
+    }
+
+    public function testRoleSaveMapsDuplicateNameViolationToResourceConflictException(): void
+    {
+        $this->roles->save(new Role('role-1', 'editor', 'Editor', ['entity.read']));
+
+        try {
+            $this->roles->save(new Role('role-2', 'editor', 'Duplicate Editor', ['entity.read']));
+            self::fail('Expected ResourceConflictException on duplicate role name insert.');
+        } catch (ResourceConflictException $e) {
+            self::assertInstanceOf(UserException::class, $e);
+            self::assertInstanceOf(ClientErrorExceptionInterface::class, $e);
+            self::assertSame(DomainErrorCategory::Conflict, $e->errorCategory());
+            self::assertSame(0, $e->getCode());
+            self::assertSame('A role with name "editor" already exists.', $e->getMessage());
+            self::assertInstanceOf(UniqueConstraintViolationException::class, $e->getPrevious());
+        }
+
+        // Updating an existing role to a conflicting name also maps to ResourceConflictException
+        $this->roles->save(new Role('role-2', 'author', 'Author', ['entity.read']));
+
+        try {
+            $this->roles->save(new Role('role-2', 'editor', 'Author Renamed', ['entity.read']));
+            self::fail('Expected ResourceConflictException on duplicate role name update.');
+        } catch (ResourceConflictException $e) {
+            self::assertSame(DomainErrorCategory::Conflict, $e->errorCategory());
+            self::assertInstanceOf(UniqueConstraintViolationException::class, $e->getPrevious());
+        }
     }
 }
