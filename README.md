@@ -43,7 +43,7 @@ $kernel->boot();
 - Repositories (`DatabaseUserRepository`, `DatabaseRoleRepository`, `DatabaseAgentTokenRepository`, `DatabaseSessionRepository`, `DatabaseOneTimeLoginTokenRepository`).
 - Authenticators & helpers (`AgentTokenManager`, `SessionManager`, `OneTimeLoginManager`, `ActorLabelResolver`).
 - HTTP middleware (`BearerAuthMiddleware` tagged on `HttpKernel::MIDDLEWARE_TAG` at priority `100`, plus `SessionAuthMiddleware`) when `phramecms/routing` is installed.
-- All 15 Core `OperationInterface` implementations registered on `OperationRegistry`.
+- Built-in `OperationInterface` implementations registered on `OperationRegistry`.
 
 ## Capabilities
 
