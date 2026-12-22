@@ -43,7 +43,7 @@ $kernel->boot();
 - Repositories (`DatabaseUserRepository`, `DatabaseRoleRepository`, `DatabaseAgentTokenRepository`, `DatabaseSessionRepository`, `DatabaseOneTimeLoginTokenRepository`).
 - Authenticators & helpers (`AgentTokenManager`, `SessionManager`, `OneTimeLoginManager`, `ActorLabelResolver`).
 - HTTP middleware (`BearerAuthMiddleware` tagged on `HttpKernel::MIDDLEWARE_TAG` at priority `100`, plus `SessionAuthMiddleware`) when `phramecms/routing` is installed.
-- All 15 Core `OperationInterface` implementations registered on `OperationRegistry`.
+- Built-in `OperationInterface` implementations registered on `OperationRegistry`.
 
 ## Capabilities
 
@@ -67,7 +67,7 @@ $kernel->boot();
 - **Immutable Audit Trail**:
   - `DatabaseAuditLogger` implements `AuditLoggerInterface` and `AuditRepositoryInterface`, recording `actor_id`, `actor_type`, `on_behalf_of`, `session_id`, `operation`, `target`, `dry_run`, `success`, `before_hash`, `after_hash`, `correlation_id`, `metadata`, and `occurred_at`.
 
-## Registered Operations (15)
+## Registered Operations
 
 | Operation | Required Permission | Mutates State | Dry-Run |
 | :--- | :--- | :---: | :---: |
