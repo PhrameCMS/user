@@ -21,7 +21,7 @@ final readonly class SessionAuthMiddleware implements MiddlewareInterface
     public const string DEFAULT_LOGIN_PATH = '/admin/login';
     public const string CSRF_FIELD = '_csrf';
     public const string CSRF_HEADER = 'X-CSRF-Token';
-    public const string FORBIDDEN_TYPE = 'https://phramecms.dev/problems/forbidden';
+    public const string FORBIDDEN_TYPE = 'https://phramecms.org/problems/forbidden';
 
     /** @var list<string> */
     private const array MUTATING_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];

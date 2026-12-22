@@ -24,8 +24,8 @@ final readonly class BearerAuthMiddleware implements MiddlewareInterface
     public const string SESSION_ID_HEADER = 'X-Session-Id';
     public const int MAX_SESSION_ID_LENGTH = 191;
     public const string PROBLEM_CONTENT_TYPE = 'application/problem+json';
-    public const string UNAUTHORIZED_TYPE = 'https://phramecms.dev/problems/unauthorized';
-    public const string BAD_REQUEST_TYPE = 'https://phramecms.dev/problems/bad-request';
+    public const string UNAUTHORIZED_TYPE = 'https://phramecms.org/problems/unauthorized';
+    public const string BAD_REQUEST_TYPE = 'https://phramecms.org/problems/bad-request';
 
     public function __construct(
         private TokenAuthenticatorInterface $authenticator,

@@ -599,6 +599,7 @@ final class BearerAuthMiddlewareTest extends TestCase
         self::assertStringNotContainsString($forbiddenSecret, $rawBody);
         $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
         self::assertIsArray($decoded);
+        self::assertSame('https://phramecms.org/problems/bad-request', $decoded['type'] ?? null);
         self::assertSame(BearerAuthMiddleware::BAD_REQUEST_TYPE, $decoded['type'] ?? null);
         self::assertSame('Bad Request', $decoded['title'] ?? null);
         self::assertSame(400, $decoded['status'] ?? null);
@@ -653,6 +654,7 @@ final class BearerAuthMiddlewareTest extends TestCase
 
         $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
         self::assertIsArray($decoded);
+        self::assertSame('https://phramecms.org/problems/unauthorized', $decoded['type'] ?? null);
         self::assertSame(BearerAuthMiddleware::UNAUTHORIZED_TYPE, $decoded['type'] ?? null);
         self::assertSame('Unauthorized', $decoded['title'] ?? null);
         self::assertSame(401, $decoded['status'] ?? null);
