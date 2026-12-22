@@ -444,6 +444,7 @@ final class SessionAuthMiddlewareTest extends TestCase
 
         $decoded = json_decode($rawBody, true, flags: JSON_THROW_ON_ERROR);
         self::assertIsArray($decoded);
+        self::assertSame('https://phramecms.org/problems/forbidden', $decoded['type'] ?? null);
         self::assertSame(SessionAuthMiddleware::FORBIDDEN_TYPE, $decoded['type'] ?? null);
         self::assertSame('Forbidden', $decoded['title'] ?? null);
         self::assertSame(403, $decoded['status'] ?? null);
